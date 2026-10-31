@@ -5,9 +5,13 @@ Declare the complete refresh inventory and its measurement and publication barri
 from pathlib import Path
 
 from attrs import frozen
-from pipeline import Operation
 
-__all__ = ("Refresh", "STUDIES", "source_path")
+from hypothesis_helm_benchmarking.refresh.operations import Operation
+
+__all__ = ("PREPARATION", "Refresh", "STUDIES", "source_path")
+
+
+PREPARATION = ("compiler-builtins", "schema-catalog", "native-renderer", "dependency-docs", "checks", "dependencies", "initialize")
 
 
 STUDIES = (
@@ -40,7 +44,7 @@ def source_path(project: Path) -> str:
         project (Path): Checkout root containing pkg/.
 
     Returns:
-        str: PYTHONPATH entries for the core, catalog, benchmarks, and pipeline.
+        str: PYTHONPATH entries for the core, catalog, and benchmarks.
     """
     return str(project / "pkg")
 
@@ -80,8 +84,7 @@ class Refresh:
             """
             recipe = (
                 Path("pkg/hypothesis_helm_benchmarking/refresh/recipes/operations.sh")
-                if name
-                in {"compiler-builtins", "schema-catalog", "native-renderer", "dependency-docs", "checks", "dependencies", "initialize"}
+                if name in PREPARATION
                 else self.root / "operations.sh"
             )
             operations.append(Operation(name, ("bash", str(recipe), name, str(self.root)), requires, exclusive, allow_failure))

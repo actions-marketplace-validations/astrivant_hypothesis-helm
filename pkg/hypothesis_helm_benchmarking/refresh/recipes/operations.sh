@@ -5,9 +5,11 @@ stage="${1:?operation name}"
 root="${2:?refresh directory}"
 export MPLBACKEND=Agg
 if [[ -d "$root/frozen-source/pkg" ]]; then
-    export PYTHONPATH="$PWD/$root/frozen-source/pkg"
-    export HELM_PLUGINS="$PWD/$root/helm/plugins"
-    export MPLCONFIGDIR="$PWD/$root/matplotlib-$stage"
+    workspace="$root"
+    if [[ "$workspace" != /* ]]; then workspace="$PWD/$workspace"; fi
+    export PYTHONPATH="$workspace/frozen-source/pkg"
+    export HELM_PLUGINS="$workspace/helm/plugins"
+    export MPLCONFIGDIR="$workspace/matplotlib-$stage"
 fi
 case "$stage" in
     compiler-builtins)
@@ -30,7 +32,7 @@ case "$stage" in
             echo 'Put Helm 4 on PATH before running the refresh.' >&2
             exit 2
         fi
-        bash scripts/check.sh
+        bash scripts/check.sh "${@:3}"
         ;;
     dependencies) git submodule update --init --recursive ;;
     initialize) python pkg/hypothesis_helm_benchmarking/refresh/recipes/initialize.py "$root" ;;
@@ -62,9 +64,12 @@ case "$stage" in
     bitnami | prometheus | bitnami-finalize | prometheus-finalize)
         repository="${stage%-finalize}"
         run_dir=""
-        while IFS=$'\t' read -r name directory; do
+        mapfile -t repositories <"$root/repositories.tsv"
+        for repository_entry in "${repositories[@]}"; do
+            name="${repository_entry%%$'\t'*}"
+            directory="${repository_entry#*$'\t'}"
             if [[ "$name" == "$repository" ]]; then run_dir="$directory"; fi
-        done <"$root/repositories.tsv"
+        done
         [[ -n "$run_dir" ]] || {
             echo "Missing repository inventory: $repository" >&2
             exit 2

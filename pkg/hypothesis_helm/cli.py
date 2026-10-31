@@ -13,6 +13,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
 
+from hypothesis_helm.charts.depth import parse_max_depth
 from hypothesis_helm.charts.inspection.audit import audit, audit_findings
 from hypothesis_helm.charts.model import Chart
 from hypothesis_helm.charts.repositories.scan import discover_charts, scan
@@ -47,6 +48,7 @@ from hypothesis_helm.reporting.reports.shards import aggregate
 from hypothesis_helm.rules import ENVIRONMENT as RULE_ENVIRONMENT
 from hypothesis_helm.rules import load_ignored, may_check
 from hypothesis_helm.schemas.configuration.policy import ENVIRONMENT as INPUT_ENVIRONMENT
+from hypothesis_helm.schemas.configuration.policy import FILE_ENVIRONMENT as INPUT_POLICY_FILE
 from hypothesis_helm.schemas.configuration.policy import load_policy
 from hypothesis_helm.schemas.configuration.selectors import SourceScope, chart_identity, source_identity
 from hypothesis_helm.schemas.contracts import mapping, sequence
@@ -390,6 +392,13 @@ def argument_parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
     for command in (test, repository):
         command.add_argument(
+            "--max-depth",
+            type=parse_max_depth,
+            default=None,
+            metavar="N|inf",
+            help="dependency levels to traverse: inf is unlimited (default), 0 tests only each root chart, 1 includes direct dependencies",
+        )
+        command.add_argument(
             "--pca-samples",
             type=int,
             default=64,
@@ -447,18 +456,17 @@ def argument_parser(prog: str | None = None) -> argparse.ArgumentParser:
     )
     filters = test.add_argument_group(
         "filtering",
-        "Use --filter or the individual methods below; random trimming is independent.",
+        "Use --filter or the individual methods below; random filtering is independent.",
     )
     filters.add_argument(
         "--filter",
         action=FilterAction,
         nargs=0,
         default=False,
-        help="enable --trim-topology 2 and --expand-failures",
+        help="enable --filter-topology 2 and --expand-failures",
     )
     test.add_argument(
-        "--trim-random",
-        "--trim",
+        "--filter-random",
         dest="trim",
         type=int,
         default=0,
@@ -466,12 +474,13 @@ def argument_parser(prog: str | None = None) -> argparse.ArgumentParser:
         help="retain a seeded quarter of finite permutation cases per step; default: 0",
     )
     filters.add_argument(
-        "--trim-topology",
+        "--filter-topology",
+        dest="trim_topology",
         action=FilterAction,
         type=int,
         default=0,
         metavar="N",
-        help="thin symbolic output/branch regions; retain representatives and unknowns; combines with --trim-random",
+        help="thin symbolic output/branch regions; retain representatives and unknowns; combines with --filter-random",
     )
     filters.add_argument(
         "--expand-failures",
@@ -674,7 +683,7 @@ def argument_parser(prog: str | None = None) -> argparse.ArgumentParser:
             help="export example values with validation status and missing fields; default: "
             "values-minimal-<checksum>-<epoch>.yaml (scan: separate files per chart)",
         )
-    for command in (repository, inspect, generate, test, run):
+    for command in (repository, inspect, generate, test, run, exports):
         command.add_argument(
             "--log-color",
             nargs="?",
@@ -736,10 +745,7 @@ def local_discovery(args: argparse.Namespace) -> bool:
         "--match": args.match is not None,
         "--collect-only": args.collect_only,
         "--dry-run": args.dry_run,
-        "--shard": args.shard is not None,
         "--disable-schema-caching": args.disable_schema_caching,
-        "--rerun": args.rerun != "auto",
-        "--run-id": args.run_id is not None,
     }
     recursive = (
         not (args.chart / "Chart.yaml").is_file()
@@ -752,7 +758,7 @@ def local_discovery(args: argparse.Namespace) -> bool:
         or (args.fail and not any(unsupported.values()))
         or args.base_ref is not None
         or bool(env.get("HYPOTHESIS_HELM_BASE_REF"))
-        or (not any(unsupported.values()) and len(discover_charts(args.chart)) > 1)
+        or (not any(unsupported.values()) and len(discover_charts(args.chart, max_depth=args.max_depth)) > 1)
     )
     finite_requested = args.filter or args.permutations is not None or args.traversal_strategy == "sensitivity-first"
     if finite_requested and not recursive and not any(unsupported.values()):
@@ -848,8 +854,13 @@ def main(argv: list[str] | None = None) -> int:
     format_token = None
     previous_rules = env.get(RULE_ENVIRONMENT)
     previous_inputs = set_env(INPUT_ENVIRONMENT, None)
+    previous_input_file = set_env(INPUT_POLICY_FILE, None)
     previous_conformity = set_env(ENVIRONMENT, None)
     try:
+        if hasattr(args, "max_depth"):
+            from hypothesis_helm.charts.depth import dependency_depth
+
+            stack.enter_context(dependency_depth(args.max_depth))
         streaming = getattr(args, "output_format", None) in ("json", "yaml") and not getattr(args, "dry_run", False)
         if streaming:
             descriptor = os.dup(sys.stdout.fileno())
@@ -896,7 +907,12 @@ def main(argv: list[str] | None = None) -> int:
                     mapping(mapping(rule).get("findings", {})).get("fail_on") is not None
                     for rule in sequence(args.input_policy.get("input_constraints", []))
                 )
-            set_env(INPUT_ENVIRONMENT, json.dumps(args.input_policy, sort_keys=True))
+            # Keep expanded CRD schemas out of execve's per-string environment limit.
+            policy_directory = stack.enter_context(TemporaryDirectory(prefix="hypothesis-helm-policy-"))
+            policy_file = Path(policy_directory) / "policy.json"
+            policy_file.write_text(json.dumps(args.input_policy, sort_keys=True))
+            policy_file.chmod(0o600)
+            set_env(INPUT_POLICY_FILE, str(policy_file.resolve()))
             args.ignored_rules = load_ignored(args.config, args.ignore)
             set_env(RULE_ENVIRONMENT, json.dumps(args.ignored_rules))
             if args.ignored_rules:
@@ -1028,12 +1044,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.trim_topology = 2
                 args.expand_failures = True
             if args.trim < 0 or args.trim_topology < 0:
-                raise ValueError("--trim must be nonnegative")
+                raise ValueError("--filter-random and --filter-topology must be nonnegative")
             if args.expand_failures and (args.paths or args.whole_chart or args.exhaustive or args.match is not None or args.collect_only):
                 raise ValueError("--expand-failures requires finite permutation testing")
             if args.trim or args.trim_topology or args.expand_failures:
                 if args.paths or args.whole_chart or args.exhaustive:
-                    raise ValueError("--trim applies to finite --permutations planning only")
+                    raise ValueError("--filter-random and --filter-topology apply to finite --permutations planning only")
                 if args.permutations is None:
                     args.permutations = DEFAULT_PERMUTATIONS
             if args.prune_equivalent:
@@ -1331,6 +1347,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         set_env(RULE_ENVIRONMENT, None)
         set_env(INPUT_ENVIRONMENT, None)
+        set_env(INPUT_POLICY_FILE, previous_input_file)
         if previous_inputs is not None:
             set_env(INPUT_ENVIRONMENT, previous_inputs)
         if previous_rules is not None:

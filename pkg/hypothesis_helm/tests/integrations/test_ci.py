@@ -383,6 +383,7 @@ def test_action_incremental_selection(
     Returns:
         None: Only unchanged charts with usable history request cached success reuse.
     """
+    monkeypatch.setenv("HH_PATHS", "true")
     monkeypatch.setenv("HH_CHART", str(tmp_path / "chart"))
     refresh_env()
     monkeypatch.setenv("HH_ARTIFACT_DIR", str(tmp_path / "results"))
@@ -590,7 +591,7 @@ def test_ci_security_aggregation(tmp_path: Path, provider: str, outcome: str) ->
     from hypothesis_helm.schemas.contracts import sequence
 
     root = PROJECT_ROOT
-    source = root / (".github/workflows/chart-validation.yml" if provider == "github" else f"ci/{provider}.yml")
+    source = root / (".github/workflows/stage-test.yml" if provider == "github" else f"ci/{provider}.yml")
     document = mapping(YAML(typ="safe").load(source.read_text()))
     if provider == "gitlab":
         script = str(sequence(mapping(document["helm-report"])["script"])[0])
@@ -687,7 +688,7 @@ def test_ci_aggregation_commands(tmp_path: Path, provider: str, outcome: str) ->
     from hypothesis_helm.schemas.contracts import sequence
 
     root = PROJECT_ROOT
-    source = root / (".github/workflows/chart-validation.yml" if provider == "github" else f"ci/{provider}.yml")
+    source = root / (".github/workflows/stage-test.yml" if provider == "github" else f"ci/{provider}.yml")
     document = mapping(YAML(typ="safe").load(source.read_text()))
     if provider == "gitlab":
         script = str(sequence(mapping(document["helm-report"])["script"])[0])

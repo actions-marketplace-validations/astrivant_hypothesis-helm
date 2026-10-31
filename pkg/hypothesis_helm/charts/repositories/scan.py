@@ -18,12 +18,14 @@ from collections import Counter
 from contextlib import ExitStack
 from pathlib import Path
 
+from hypothesis_helm.charts.depth import dependency_depth
 from hypothesis_helm.charts.inspection.audit import audit_findings
 from hypothesis_helm.charts.model import Chart
 from hypothesis_helm.charts.repositories.cache import ChartCache
 from hypothesis_helm.charts.repositories.changes import comparison
 from hypothesis_helm.charts.repositories.registry import prepare_helm_source
 from hypothesis_helm.charts.repositories.repository import RepositorySource, local_provenance, remote_name
+from hypothesis_helm.charts.repositories.shards import chart_digest, publish_shard
 from hypothesis_helm.charts.testing.coverage import require_attempts
 from hypothesis_helm.charts.testing.paths import check_paths
 from hypothesis_helm.charts.testing.runner import check_chart
@@ -47,6 +49,7 @@ from hypothesis_helm.reporting.console.summary import print_summary
 from hypothesis_helm.reporting.evidence.errors import chart_errors, deduplicate_errors
 from hypothesis_helm.reporting.evidence.invocation import record_invocation
 from hypothesis_helm.reporting.evidence.provenance import trace_run
+from hypothesis_helm.reporting.evidence.transport import compact_report
 from hypothesis_helm.reporting.reports.links import web_url
 from hypothesis_helm.reporting.reports.repository import write_reports
 from hypothesis_helm.rules import ignored, ignored_codes, record_ignored
@@ -61,20 +64,24 @@ LOGGER = logging.getLogger(__name__)
 VERSION = re.compile(r"^v?(0|[1-9]\d*)(?:\.(0|[1-9]\d*))?(?:\.(0|[1-9]\d*))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
 
-def discover_charts(root: Path, *, deadline: float | None = None) -> list[dict[str, object]]:
+def discover_charts(root: Path, *, deadline: float | None = None, max_depth: int | None = None) -> list[dict[str, object]]:
     """
     Discover metadata files without following directory symlinks.
 
     Args:
         root (Path): Repository or chart directory to inspect recursively.
         deadline (float | None): Optional monotonic scan deadline, preserving partial discovery.
+        max_depth (int | None): Dependency levels below each root chart, or None for all charts; ordinary directories do not count.
 
     Returns:
         list[dict[str, object]]: Deterministically ordered valid and invalid candidates.
     """
     if not root.is_dir():
         raise ValueError(f"Not a directory: {root}")
+    if max_depth is not None and (type(max_depth) is not int or max_depth < 0):
+        raise ValueError("max-depth must be a nonnegative integer")
     results: list[dict[str, object]] = []
+    depths = {root: -1}
     try:
         with ExitStack() as scope:
             if deadline is not None:
@@ -83,11 +90,17 @@ def discover_charts(root: Path, *, deadline: float | None = None) -> list[dict[s
                 if deadline is not None and time.monotonic() >= deadline:
                     break
                 children[:] = sorted(name for name in children if name not in {".git", ".venv", ".cache", "__pycache__"})
+                path = Path(directory)
+                depth = depths[path] + ("Chart.yaml" in files)
+                if max_depth is not None and depth >= max_depth:
+                    children.clear()
+                for child in children:
+                    depths[path / child] = depth
                 if "Chart.yaml" not in files:
                     continue
-                path = Path(directory)
                 record: dict[str, object] = {
                     "chart": str(path.relative_to(root)),
+                    "depth": depth,
                     "status": "pending",
                 }
                 try:
@@ -224,11 +237,11 @@ def _exercise_chart(path: Path, args: argparse.Namespace, artifacts: Path) -> di
     strength = args.permutations
     coverage_fallback: dict[str, object] = {}
     try:
-        factor_space(chart.schema, 10000)
+        factor_space(chart.generation_schema(), 10000)
     except NonFiniteSchema as exc:
         filtering["reason"] = f"Cannot enumerate the input domain: {exc}"
         unavailable_options = [
-            "--trim-random" if option == "trim" else "--" + option.replace("_", "-")
+            {"trim": "--filter-random", "trim_topology": "--filter-topology"}.get(option, "--" + option.replace("_", "-"))
             for option in ("trim", "trim_topology", "expand_failures", "prune_equivalent", "exhaustive_group")
             if getattr(args, option, False)
         ]
@@ -260,6 +273,7 @@ def _exercise_chart(path: Path, args: argparse.Namespace, artifacts: Path) -> di
             LOGGER.warning("sensitivity-first unavailable for %s: %s; using seeded random path traversal", path, filtering["reason"])
         result = check_paths(
             chart,
+            shard=getattr(args, "shard", None),
             budget=min(args.chart_timeout, max(0.000001, args.scan_deadline - time.monotonic()))
             if args.scan_deadline is not None
             else args.chart_timeout,
@@ -309,6 +323,7 @@ def _exercise_chart(path: Path, args: argparse.Namespace, artifacts: Path) -> di
         if args.scan_deadline is not None
         else args.chart_timeout,
         permutations=strength,
+        shard=getattr(args, "shard", None),
         sensitivity_order=getattr(args, "sensitivity_order", None),
         trim=getattr(args, "trim", 0),
         trim_topology=2 if filtering["applied"] else getattr(args, "trim_topology", 0),
@@ -420,7 +435,7 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
     changes: dict[str, object] = (
         comparison(root, getattr(args, "base_ref", None)) if source.status == "ready" else {"status": "unavailable"}
     )
-    records = discover_charts(root, deadline=args.scan_deadline) if source.status == "ready" else []
+    records = discover_charts(root, deadline=args.scan_deadline, max_depth=args.max_depth) if source.status == "ready" else []
     if source.kind == "helm":
         for package in source.packages:
             matches = [record for record in records if str(record["chart"]).split("/")[0] == package["chart"]]
@@ -432,7 +447,12 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
     timed_out = source.status in {"clone-timeout", "source-timeout", "scan-timeout"} or (
         source.status == "ready" and not discovery_complete
     )
-    output = args.artifact_dir.resolve() / f"{source.name}_{int(started)}"
+    shard = getattr(args, "shard", None)
+    output = (
+        args.artifact_dir.resolve() / "shards" / shard.name
+        if shard is not None
+        else args.artifact_dir.resolve() / f"{source.name}_{int(started)}"
+    )
     output.mkdir(parents=True, exist_ok=True)
     if source.remote:
         (output / "checkout.txt").write_text(source.diagnostic)
@@ -447,6 +467,8 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
         if record["status"] != "pending":
             continue
         path = root / str(record["chart"])
+        if shard is not None:
+            record["chart_fingerprint"] = chart_digest(path)
         artifacts = output / f"{index:04d}"
         record["artifacts"] = str(artifacts)
         tick = time.monotonic()
@@ -455,7 +477,8 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
         defaults: dict[str, object] | None = None
         LOGGER.info("Chart %d/%d: %s", index + 1, len(records), record["chart"])
         try:
-            with capture, ExitStack() as scope:
+            remaining_depth = None if args.max_depth is None else max(0, args.max_depth - int(str(record.get("depth", 0))))
+            with capture, dependency_depth(remaining_depth), ExitStack() as scope:
                 if args.scan_deadline is not None:
                     remaining = args.scan_deadline - time.monotonic()
                     if remaining <= 0:
@@ -522,9 +545,12 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
                             coverage="not a standalone application",
                         )
                         continue
+                    if shard is not None:
+                        record["prepared_fingerprint"] = chart_digest(copy)
                     cache = ChartCache.prepare(copy, path, args, changes)
                     record["cache"] = {"key": cache.key, "reused": cache.reusable, "reason": cache.reason}
                     if cache.reusable:
+                        record.update(cache.cached_result)
                         record.update(
                             status="cached-pass",
                             result="CACHED PASS",
@@ -532,7 +558,7 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
                             coverage="reused completed tests with identical inputs and settings; no new tests executed",
                         )
                         continue
-                    if args.export_minimal_values is not None:
+                    if args.export_minimal_values is not None and (shard is None or shard.index == 1):
                         input_chart = load_input_chart(copy)
                         target = None
                         if args.export_minimal_values:
@@ -553,7 +579,7 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
                             build_dependencies=False,
                         )
                         record["input_inventory"] = mapping(record["minimal_values"])["input_inventory"]
-                    if args.export_topological_graph is not None:
+                    if args.export_topological_graph is not None and (shard is None or shard.index == 1):
                         target = None
                         if args.export_topological_graph:
                             filename = Path(args.export_topological_graph)
@@ -578,8 +604,9 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
                     result.pop("chart", None)
                     require_attempts(result)
                     record.update(result)
+                    del result
                     record["error_diagnostics"] = chart_errors(record, copy)
-                    if result.get("status") == "interrupted":
+                    if record.get("status") == "interrupted":
                         interrupted = True
                         break
         except TimeLimitReached:
@@ -615,12 +642,23 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
                 record.get("dependency_preparation_seconds", 0.0),
                 len(records) - index - 1,
             )
+            if shard is not None:
+                # Keep completed charts compact while subsequent charts and their workers run.
+                packed = compact_report(record)
+                record.clear()
+                record.update(packed)
         if record.get("fail_fast", args.fail) and record["status"] in {"baseline-failed", "failed", "error"}:
             failed_early = True
             LOGGER.info("Stopping scan after failure in %s (--fail)", record["chart"])
             break
     attempts = sum(int(str(record.get("attempts") or 0)) for record in records)
     no_tests = attempts == 0 and not any(record["status"] == "cached-pass" for record in records)
+    if (
+        shard is not None
+        and any(record["status"] == "empty-shard" for record in records)
+        and all(record["status"] in {"empty-shard", "skipped-library"} for record in records)
+    ):
+        no_tests = False
     if no_tests:
         LOGGER.error("No manifest test attempts were executed; this scan did not test any charts. See the recorded chart statuses.")
     for record in records:
@@ -684,6 +722,7 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
             "ignored_rules": ignored_codes(),
             "input_policy": getattr(args, "input_policy", {}),
             "max_examples": args.max_examples,
+            "max_depth": args.max_depth,
             "jobs": getattr(args, "jobs", 1),
             "worker_model": "sequential charts, concurrent path properties",
             "filter": args.filter,
@@ -754,6 +793,25 @@ def _scan_checkout(args: argparse.Namespace, source: RepositorySource, started: 
     )
     deduplicate_errors(report)
     trace_run(report, finished_epoch=time.time())
+    if shard is not None:
+        status = (
+            130
+            if interrupted
+            else 124
+            if timed_out
+            else 1
+            if source.status in {"clone-failed", "source-failed"}
+            or (len(records) == 1 and records[0]["status"] == "missing-values")
+            or any(item in counts for item in ("invalid-metadata", "baseline-failed", "failed", "error"))
+            else 0
+            if records
+            and set(counts) <= {"passed", "cached-pass", "ignored", "findings", "empty-shard", "skipped-library"}
+            and not no_tests
+            else 2
+        )
+        publish_shard(report, args, output, status)
+        print_summary(report, output / "report.json")
+        return status
     (output / "scan.json").write_text(json.dumps(report, indent=2) + "\n")
     figure_status = None
     published: tuple[Path, ...] = ()

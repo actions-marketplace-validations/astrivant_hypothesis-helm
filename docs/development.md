@@ -8,14 +8,14 @@
   - [Shell checks](#shell-checks)
   - [Project checks](#project-checks)
 - [Plugin verification](#plugin-verification)
-- [GitHub workflows](#github-workflows)
+- [GitHub CI](#github-ci)
+- [Manual repository scans](#manual-repository-scans)
 - [Documentation contents](#documentation-contents)
 - [Publishing to PyPI](#publishing-to-pypi)
 - [Pre-commit hook](#pre-commit-hook)
 - [Package organization](#package-organization)
 - [Shared environment settings](#shared-environment-settings)
 - [Repository map](#repository-map)
-- [Preserved scheduler and separate Reflow project](#preserved-scheduler-and-separate-reflow-project)
 <!-- toc:end -->
 
 This document is for contributors modifying the framework. End-user chart testing
@@ -38,11 +38,13 @@ bash scripts/setup-dev.sh --check
 bash scripts/setup-dev.sh --schemas
 ```
 
-The setup script supports macOS with Homebrew and Debian/Ubuntu Linux with apt. It installs Git, Git LFS, GNU Parallel and ShellCheck;
+The setup script supports macOS with Homebrew and Debian/Ubuntu Linux with apt. It installs Bash, Git, Git LFS, GNU Parallel and ShellCheck;
 uses a pinned uv bootstrap to provision Python 3.13 and Poetry 2.1.3 locally; and installs checksum-verified Go 1.25.0 and Helm 4.3.0
 under `.cache/dev-tools/`. Python linting, formatting, typing and testing dependencies come from the Poetry lock.
 It creates `.venv` only when absent, installs the benchmarking extra and pre-commit hooks, and registers the Helm plugin.
 It prints the PATH command to use in your current shell. Other Linux distributions need their OS packages installed first.
+Shell scripts require Bash 4.4 or newer for NUL-delimited `mapfile`. On macOS, setup installs Homebrew Bash and exposes it
+under `.cache/dev-tools/bin`; the GitHub Action also prepares Homebrew Bash on macOS runners.
 
 Ordinary chart testing needs Python and Helm. Go is required only for rebuilding source-derived catalogs and compiler facts; GNU Parallel
 also supports optional Kubesec scanning. Kubesec itself is optional and is installed by the CI integrations when enabled.
@@ -67,6 +69,9 @@ after the YAML block's indentation. Write control flow on separate lines and
 keep interpolated CI inputs in `env`, then reference quoted shell variables.
 Use `pushd` and `popd` for temporary directory changes. New shell functions follow
 the description and typed-argument comments in [setup-dev.sh](../scripts/setup-dev.sh).
+Use `mapfile` to read shell input: `mapfile -t` for lines and `mapfile -d '' -t` for NUL-delimited paths.
+Iterate over the resulting quoted array instead of using a `while read` loop. For live streams, use `mapfile -n 1`
+and process that record immediately; do not buffer the entire scan before forwarding diagnostics or manifests.
 
 Pre-commit formats maintained `.sh` files and shell blocks in GitHub workflows,
 composite actions, and the GitLab/CircleCI examples. ShellCheck checks both forms;
@@ -138,7 +143,7 @@ Unit and integration tests live under [`pkg/hypothesis_helm/tests`](../pkg/hypot
 | --- | --- |
 | `compiler/` | Template parsing, value origins, helper contracts, destination constraints, and analysis limits. |
 | `generation/` | Typed values, field settings, finite domains, and interaction coverage. |
-| `filtering/` | Sampling, calibration, trimming, and input prioritization. |
+| `filtering/` | Sampling, calibration, filtering, and input prioritization. |
 | `execution/` | Workers, traversal, caching, sharding, time limits, and shutdown. |
 | `charts/` | Chart discovery, repository scans, saved suites, and minimal-values exports. |
 | `findings/` | Finding codes, severity thresholds, suppressions, and fail-fast behavior. |
@@ -147,7 +152,6 @@ Unit and integration tests live under [`pkg/hypothesis_helm/tests`](../pkg/hypot
 | `integrations/` | CI workflows, Kubesec, installers, release tooling, and remote shards. |
 | `benchmarking/` | Synthetic fixtures, measurements, plots, and study publication. |
 | `refresh/` | Refresh orchestration, distributed runs, and resuming interrupted work. |
-| `pipeline/` | Work graphs, routing gates, scheduling, and process ownership. |
 | `package/` | Public exports, shared exceptions, and environment configuration. |
 
 Run one category by passing its directory to pytest:
@@ -172,34 +176,147 @@ helm hypothesis generate examples/workload --output /tmp/generated-workload
 helm hypothesis run /tmp/generated-workload
 ```
 
-## GitHub workflows
+## GitHub CI
 
-Each workflow has one purpose, with the same name shown in GitHub's Actions list:
+Open the [CI pipeline](https://github.com/astrivant/hypothesis-helm/actions/workflows/ci.yml) for all project jobs,
+logs and artifacts. The [entry workflow](../.github/workflows/ci.yml) groups jobs into reusable stages in the same run.
+Expand a stage to inspect its parallel jobs, shards and logs.
 
-| Workflow | Purpose | When it runs |
+```mermaid
+flowchart LR
+    test[Test] --> verified[CI verification]
+    build[Build] --> verified
+    verified --> measure["Benchmark / refresh / scan<br/>Manual request"]
+    verified --> deploy["Deploy<br/>Version tags only"]
+```
+
+| Stage | Work inside it | Dependencies |
 | --- | --- | --- |
-| [Code checks and tests](../.github/workflows/checks.yml) | Pre-commit hooks, Go tests and parallel Python tests. | PRs, `main`, manual, release verification. |
-| [Chart tests and security](../.github/workflows/chart-validation.yml) | Test the example chart, validate schemas, run Kubesec and aggregate shards. | PRs, `main`, manual, release verification. |
-| [Package build and plugin tests](../.github/workflows/package.yml) | Build distributions and exercise the installed Helm plugin; verify the catalog on tags. | PRs, `main`, manual, release verification. |
-| [Benchmark smoke tests](../.github/workflows/benchmark-smoke.yml) | Check benchmark recipes and plot generation with short runs. | PRs, `main`, manual, release verification and full refresh. |
-| [Benchmark and report refresh](../.github/workflows/benchmark-refresh.yml) | Run all studies, regenerate plots and scan Bitnami and Prometheus. | Manual only. |
-| [Publish to PyPI](../.github/workflows/publish-pypi.yml) | Require all four verification workflows, then publish their versioned distributions. | Pushed version tags only. |
+| [Test](../.github/workflows/stage-test.yml) | Lint, two Go jobs, eight Python shards, chart/Kubesec shards, coverage and benchmark smoke tests. | Starts immediately; independent jobs run concurrently. |
+| [Build](../.github/workflows/stage-build.yml) | Versioned wheel/source distributions and installed Helm commands. Tags also check catalog consistency. | Starts alongside Test. |
+| CI verification | Required status that rejects failed, cancelled or skipped Test/Build stages. | Both stages must pass. |
+| [Benchmark / refresh / scan](../.github/workflows/stage-measure.yml) | Requested main or PR refresh, Bitnami scan and/or Prometheus scan. | Verification, then each workload's own preparation and aggregation. |
+| [Deploy](../.github/workflows/stage-deploy.yml) | Publish verified distributions using the `pypi` environment. | Verification and a pushed version tag; never waits for optional measurements. |
 
-The four verification workflows run independently, so their results are visible separately.
-The full refresh is a dedicated manual workflow; there is no additional switch to enable it.
+Grouping adds no Test-to-Build dependency. Studies retain their parallel matrix, error surface has eight runners,
+stress has six, and each repository scan has eighty. Selected repository scans and studies can run concurrently;
+only report commits share an ordering to avoid competing pushes. Available runners still limit actual concurrency.
+The reusable workflows accept calls from `ci.yml`; they have no independent push or PR triggers.
+
+The [coverage badge action](https://github.com/marketplace/actions/coverage-badge) publishes combined Python statement coverage,
+excluding tests and bundled assets. Go code and independently launched subprocesses are not measured by this badge.
+Download the `python-coverage` artifact for the HTML report. The badge publisher and manual graph publisher receive repository write permission;
+PRs and tags do not update the badge. The action creates `gh-pages` on its first run; the README uses its raw SVG URL,
+so enabling GitHub Pages is unnecessary. No extra token is required, but repository rules must allow the job to write `gh-pages`.
+Only the badge job uses `checkout@v5`: its credential format is compatible with the badge action's embedded `checkout@v3`.
+Upgrading that job to checkout v6 or later also requires updating the badge action's checkout, to avoid duplicate authorization headers.
+Benchmark publication and PyPI publishing have separate conditions; neither runs automatically on a PR update.
+To refresh benchmarks directly on `main`, leave `pull-request` empty:
+
+```sh
+gh workflow run ci.yml --ref main -f refresh=true
+```
+
+In the Actions UI, choose **CI → Run workflow**, select `main`, enable `refresh`, and leave the PR number blank.
+The workflow verifies the studies and commits final publications back to the measured branch. It rejects publication if
+`main` changes during the run; restart on the new head in that case. Main runs do not post the PR-only benchmark status.
+
+Protected `main` requires the repository secret `BENCHMARK_PUBLISH_TOKEN`: a dedicated token with repository contents
+write permission, owned by an administrator or another actor allowed to bypass the branch's required reviews and checks.
+The existing protection excludes administrators; ordinary `GITHUB_TOKEN` write permission does not grant that bypass.
+Configure the secret with `gh secret set BENCHMARK_PUBLISH_TOKEN --repo astrivant/hypothesis-helm`.
+The workflow checks that the secret exists before starting measurements and uses it only for the final main publication
+checkout. Its push starts normal CI. PR publication continues to use `GITHUB_TOKEN` and explicitly dispatches CI.
+No branch protection settings are changed by the workflow.
+
+Just before merging, start the benchmark run on your PR's current head branch:
+
+```sh
+gh workflow run ci.yml --ref my-pr-branch -f refresh=true -f pull-request=123
+```
+
+In the Actions UI, choose **CI → Run workflow**, select the PR branch, enable `refresh`, and enter its PR number.
+The PR must be open, ready for review, target the default branch and belong to this repository. Fork contributors must first
+have a maintainer create a branch here. A PR number on `main`, tags, closed PRs, and stale heads are rejected.
+Other branches require a PR number.
+
+The studies run in parallel, then the workflow verifies their graphs, checksums and documentation links. It commits only final
+Markdown, PNG, SVG and PDF publications under `studies/`, `docs/benchmarking/` and the root README. Raw data remains in the
+downloadable run artifacts. The local `hypothesis-helm-refresh` command still includes Bitnami and Prometheus scans;
+the manual benchmark refresh stops after study publication.
+
+For PR runs, the required **PR benchmark results** status is attached to the graph commit, and CI is explicitly dispatched on that commit.
+If the generated publications are unchanged, no empty commit is created. **CI verification** must also pass before merging.
+Any later source commit requires a new manual benchmark run. A head or base change during benchmarking rejects publication
+instead of pushing stale graphs. Graph commits can dismiss earlier approvals under the existing review policy, so approve the final commit.
+
+[`.github/settings.yml`](../.github/settings.yml) declares both required checks with strict branch protection. The repository's
+Settings app must apply that file; editing it locally does not change GitHub's live protection. Administrators retain the existing bypass policy.
+
 The shared [project setup action](../.github/actions/setup-project/action.yml) installs the same tools for checks, builds and benchmarks.
 Every pull request update runs all configured pre-commit hooks against all files and tests the PR's head commit.
-Pytest uses all available CPUs. The verification job defaults to `ubuntu-latest-8-cores`;
-enable an eight-core Ubuntu x64 larger runner with that name, or set the repository variable `HH_CI_RUNNER`
-to your configured runner's label. See [GitHub's larger runner setup](https://docs.github.com/en/actions/how-tos/manage-runners/larger-runners/manage-larger-runners).
+All jobs use standard `ubuntu-latest` runners, with 4 CPUs and 16 GB RAM for this public repository.
+Runner execution is free for public repositories; artifact and cache storage have separate allowances.
+See [GitHub's standard runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+Python tests use eight shards, each using all available CPUs. Scale work through job matrices; runner labels cannot be overridden by variables.
+GitHub Team defaults to 60 concurrent standard jobs across the organization, so excess shards wait for capacity.
+See [GitHub's concurrency and storage limits](https://docs.github.com/en/actions/reference/limits).
 JUnit results, distributions, and smoke outputs are retained as artifacts for 30 days, including after failures.
-The versioned Helm binary cache is enabled by default; disable it with the manual `binary-cache` input
-or the repository variable `HH_BINARY_CACHE=false`.
+The versioned binary cache is enabled by default; disable it with the manual `binary-cache` input
+or the repository variable `HH_BINARY_CACHE=false`. The workflow passes the resolved setting into the setup action.
+Newer PR commits cancel obsolete checks; manual refreshes and tag releases are allowed to finish.
 Generated-suite execution uses the plugin's
 interpreter, with unrelated pytest configuration and auto-loaded plugins disabled.
 The saved suite's own code and conftest remain editable.
 
 Publishing and remote repository-setting changes are not automated by local checks.
+
+## Manual repository scans
+
+Start scans manually, selecting `main` or a PR head branch in the Actions UI or with `--ref`:
+
+```sh
+gh workflow run ci.yml --ref main -f bitnami-scan=true
+gh workflow run ci.yml --ref main -f prometheus-scan=true
+gh workflow run ci.yml --ref my-pr-branch -f prometheus-scan=true
+```
+
+Select either option, or both in one dispatch. Both selected scans run independently; their report commits publish sequentially.
+
+Use the PR's head branch name, not its number. The selected branch must contain the scan workflow.
+Scans never start automatically on PR events or ordinary pushes. They may run alongside a manually requested PR refresh.
+Eighty `ubuntu-latest` runners (4 vCPU / 16 GiB each for this public repository) use the same source commit
+for each selected repository. Bitnami resolves upstream HEAD once before starting its shards. Set the optional repository Actions
+variable `BITNAMI_REMOTE_REF` to a commit SHA, branch or tag to choose another revision; the workflow exposes it as
+`env.BITNAMI_REMOTE_REF`, defaulting to `HEAD`. The resolved SHA appears in the job summary, scan reports and root README.
+To repeat a scan at the recorded revision:
+
+```sh
+gh variable set BITNAMI_REMOTE_REF --repo astrivant/hypothesis-helm --body '<commit SHA>'
+gh workflow run ci.yml --ref main -f bitnami-scan=true
+```
+
+Delete the variable or set it to `HEAD` to resume scanning the latest upstream commit. The scan does not change the committed
+Bitnami submodule pin. Prometheus continues to use its pinned submodule with HTTPS checkout.
+Bitnami scans use `--max-depth 2`: each root chart plus two dependency levels, including the corresponding dependency-owned values.
+Each owns a distinct segment of every chart's values paths, with four local workers, `--filter`, seed 0 and ten examples per path.
+Testing allows five minutes per chart and five hours per shard; unfinished work stays visible in the report.
+
+One aggregation job downloads each shard's `aggregation.json` and verifies all eighty reports, including empty partitions,
+before publishing Markdown, PDF, figures and linked audit attachments
+under `docs/reports/bitnami/` or `docs/reports/prometheus/`. It updates the README links and commits final reports and those links
+back to the selected branch. The root README's marked case study is regenerated from the aggregate counts, scan settings and source commit.
+When refresh is also requested, report commits wait until refresh finishes.
+Raw diagnostic archives remain downloadable without being expanded on the publication runner.
+Aggregation evidence keeps findings and counters directly readable. Repeated input-domain analysis, input inventories and work
+inventories use SHA-256 references to lossless gzip/base64 JSON payloads in `aggregation_data`. The publisher shares identical
+payloads across shards and restores work inventories for the same ownership and completion checks used by raw reports.
+Each scan shard compacts completed chart analysis before starting its next chart. Raw JSON publication restores one chart at a time,
+so expanded analysis from the entire repository does not accumulate in the scanning process.
+Chart findings can be published; missing or incompatible shard evidence blocks publication. Raw measurements remain in Actions
+artifacts for 30 days. The push is never forced: concurrent changes or branch protections can reject it, leaving artifacts available.
+The default branch uses `BENCHMARK_PUBLISH_TOKEN`, with the same permissions described above for refresh. A missing token rejects
+the request before starting the scan. Other branches use `GITHUB_TOKEN` and explicitly dispatch CI after committing the reports.
 
 ## Documentation contents
 
@@ -211,20 +328,30 @@ Archived run snapshots and third-party sources are excluded to preserve recorded
 
 ## Publishing to PyPI
 
-Create the GitHub environment `pypi` and add your PyPI API token as its `PYPI_API_TOKEN` secret.
+Tag pipelines also publish signed GitHub attachments and verify the downloaded release.
+See [verified releases](releases.md) for signing setup, artifact verification and interrupted-publication recovery.
+
+
+Create the GitHub environment `pypi`. Supply `PYPI_API_TOKEN` as an organization secret with access granted to this repository,
+or as a repository or environment secret.
 The publishing job uses this environment and follows its configured protection rules.
-Set the version with `poetry version 0.1.0` and commit the updated `pyproject.toml` before tagging that commit:
+An environment secret overrides a repository secret, which overrides an organization secret with the same name.
+If PyPI rejects a nonempty token with HTTP 403, check for an outdated override before replacing the organization token.
+The token must be issued by PyPI, authorize this project, and include its complete `pypi-` prefix.
+Tag the commit you want to release:
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git tag v1.3.4
+git push origin v1.3.4
 ```
 
-Only a pushed version tag triggers the [publishing workflow](../.github/workflows/publish-pypi.yml).
+Only a pushed version tag enables the publishing job in the [CI pipeline](../.github/workflows/ci.yml).
 Branch pushes, pull requests, and publishing a GitHub release do not upload to PyPI.
-CI checks that the tag matches the package version before building. Prerelease names normalize to Python's version format:
+The tag sets the release version. CI updates Poetry's version in its temporary checkout before building and publishing;
+you do not need a separate version-bump commit. Branch builds use the version declared in `pyproject.toml`.
+Prerelease names normalize to Python's version format:
 
-| Git tag | Package version (`poetry version ...`) |
+| Git tag | Built package version |
 | --- | --- |
 | `v1.3.0-alpha` | `1.3.0a0` |
 | `v1.3.0-alpha.1` | `1.3.0a1` |
@@ -233,7 +360,7 @@ CI checks that the tag matches the package version before building. Prerelease n
 | `v1.3.0` | `1.3.0` |
 
 Canonical tags such as `v1.3.0rc1` also work. An omitted prerelease number means zero.
-Set and commit the matching package version before pushing its tag; prerelease and final versions remain distinct.
+Prerelease and final versions remain distinct. The separately published benchmarking package keeps its own version.
 
 Poetry embeds that version in the wheel and source distribution. CI names the artifact
 `python-distributions-<version>`; the publishing job checks the version again and uploads that exact artifact
@@ -340,6 +467,11 @@ including an empty one, takes precedence. Each worker process has its own snapsh
 The catalog and optional benchmarking package use this same environment API. Tests that change the process environment explicitly
 refresh the snapshot, and test teardown restores it to prevent settings leaking between cases.
 
+Resolved input policies, including CRD schemas, are passed to workers through a private, temporary JSON file.
+Only its absolute path enters the subprocess environment, avoiding Linux's per-string execution limit.
+The command retains this snapshot until work completes and removes it during cleanup; a missing file fails rather than disabling validation.
+Caches and saved evidence use policy contents, not the temporary filename.
+
 ## Repository map
 
 Project folders and Python modules under `pkg/` use underscores, as in
@@ -351,24 +483,10 @@ Project folders and Python modules under `pkg/` use underscores, as in
 | [`pkg/hypothesis_helm/tests/`](../pkg/hypothesis_helm/tests) | Unit tests and real Helm integration tests. |
 | [`pkg/hypothesis_helm_benchmarking/`](../pkg/hypothesis_helm_benchmarking) | Independently packaged benchmark commands, studies, and refresh automation. |
 | [`pkg/hypothesis_helm_catalog/`](../pkg/hypothesis_helm_catalog) | Shipped input-domain catalog and its rebuild command. |
-| [`pkg/pipeline/`](../pkg/pipeline) | Shared work scheduling and balancing. |
 | [`examples/`](../examples) | Small charts and a checked-in generated workload suite. |
 | [`scripts/`](../scripts) | Project command runner, validation command and Helm plugin hooks. |
 | [`action.yml`](../action.yml) | GitHub Action with automatic CI sharding and artifact uploads. |
 | [`plugin.yaml`](../plugin.yaml) | Installable Helm plugin manifest. |
-| [`.github/workflows/`](../.github/workflows/) | Separate code checks, chart validation, package verification, benchmarks, refresh and publication. |
+| [`.github/workflows/`](../.github/workflows/) | One CI workflow containing checks, chart validation, package verification, benchmarks, refresh and publication. |
 | [`.github/settings.yml`](../.github/settings.yml) | Declarative repository settings. |
 | [`docs/`](.) | Development setup, CLI behavior and testing limitations. |
-
-
-## Preserved scheduler and separate Reflow project
-
-The local `pkg/pipeline` package contains the scheduler retained from before the Reflow extraction.
-Hypothesis Helm's refresh code imports this local package. Its tests and graph documentation remain here.
-
-The independent [Reflow project](https://github.com/astrivant/reflow) lives at `../reflow`, with its own `reflow.graph` and
-`reflow.balance` packages. Development there does not change the local benchmark scheduler. Hypothesis Helm currently does
-not depend on that sibling project; switching refresh to Reflow should be a deliberate migration after the existing runs finish.
-
-Existing refresh workspaces retain their frozen sources, source hashes, logs and journals under `.cache/refresh/`.
-Restoring the local packages does not alter those snapshots or restart a running process.

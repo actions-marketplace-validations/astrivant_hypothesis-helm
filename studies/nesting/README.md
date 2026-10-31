@@ -7,7 +7,7 @@
 - [Recorded fixture depths](#recorded-fixture-depths)
 <!-- toc:end -->
 
-[Benchmarking](<../../docs/benchmarking/README.md>)
+[Benchmarking](../../docs/benchmarking/README.md)
 
 **8 is permutation interaction strength, not component count.** This study holds
 `--permutations 8` fixed and varies additional Boolean gate depth:
@@ -19,15 +19,15 @@ of the same ordering. Structural bodies may already contain branches:
 the reported depth counts the **added outer gates**.
 Input constraints remain global even when a component's resources are gated off.
 
-Trimming stays at level 2; the matrix compares random trimming, topology trimming,
+Filtering stays at level 2; the matrix compares random filtering, topology filtering,
 both together, the filter presets, and each with failure expansion off/on. Errors occupy 5% of valid
 assignments (rounded down), fault seed 1729; topology and selection seed 2026.
 Automatic exhaustive promotion and inferred groups are disabled so strength eight
 is actually exercised. Complete populations are rendered separately for ground truth.
 Expansion only revisits omitted members of that strength-eight plan.
-Strength eight describes the unfiltered plan; trimming can remove that coverage.
+Strength eight describes the unfiltered plan; filtering can remove that coverage.
 
-![Policy matrix](matrix.png)
+![Policy matrix](<matrix.png>)
 
 ## Shared PCA frames
 
@@ -40,13 +40,13 @@ what the planner samples before filtering. The added error ConfigMap is
 included in the features.
 PCA can overlap distinct outputs and discards variance; labels report retained variance.
 
-![Supported mixtures before expansion](pca-supported-unexpanded.png)
+![Supported mixtures before expansion](<pca-supported-unexpanded.png>)
 
-![Supported mixtures after expansion](pca-supported-expanded.png)
+![Supported mixtures after expansion](<pca-supported-expanded.png>)
 
-![Uniform mixtures before expansion](pca-uniform-unexpanded.png)
+![Uniform mixtures before expansion](<pca-uniform-unexpanded.png>)
 
-![Uniform mixtures after expansion](pca-uniform-expanded.png)
+![Uniform mixtures after expansion](<pca-uniform-expanded.png>)
 
 ## Recorded fixture depths
 

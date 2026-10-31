@@ -35,11 +35,20 @@ Charts run sequentially, with six path workers per chart; CI shard variables do 
 Successful report verification updates both Markdown/PDF reports and the root README's counts and links.
 `HH2006` suppression hides opaque-object warnings while leaving their inputs testable and all other findings enabled.
 Saved runs retain their recorded policy when resumed.
+Each study validates its measurements and required plots before the next study starts. A final verification checks the
+complete set before publication, so an invalid study cannot silently contribute to the published results.
 
 ## Recovering an interrupted refresh
 
 Refresh keeps completed measurements in its workspace after a failure. Keep that directory, including its
-`operations.json`, logs, frozen source and checksum records. Resume from the journal of the latest failed attempt:
+`operations.json`, logs, frozen source and checksum records. To continue the latest attempt:
+
+```sh
+bash scripts/project-run.sh hypothesis-helm-refresh --resume --dry-run
+bash scripts/project-run.sh hypothesis-helm-refresh --resume
+```
+
+You can also select a particular journal:
 
 ```sh
 hypothesis-helm-refresh --resume .cache/refresh/refresh-<epoch>/operations.json --dry-run
@@ -47,9 +56,16 @@ hypothesis-helm-refresh --resume .cache/refresh/refresh-<epoch>/operations.json
 ```
 
 Completed operations are preserved. Failed and unstarted operations run again in dependency order, under the refresh lock.
-Each continuation writes a new `resumed-<timestamp>/operations.json` and logs. If that continuation fails, pass **its** journal
-on the next attempt. Recovery verifies the frozen source hashes; it does not resume inside an individual benchmark.
+Each continuation writes a new `resumed-<timestamp>/operations.json` and logs. Bare `--resume` selects the latest continuation;
+when supplying a path explicitly, use **that continuation's** journal on the next attempt.
+Recovery verifies the frozen source hashes; it does not resume inside an individual benchmark. An unfinished study or profiling
+stage starts again with a fresh output directory. Its previous output is retained under the continuation's `prior-attempts/`;
+completed studies are not rerun or moved. Topology inventory rebuilding avoids duplicate chart jobs.
 Fix the cause of the failure before resuming. Starting a fresh refresh still refuses an unfinished workspace.
+
+If checks fail before initialization, resume uses the current checkout so your fixes take effect. Continuation journals live
+under `logs/resumed-<timestamp>/` until initialization creates the measured source snapshot. Once initialization has started,
+recovery requires that snapshot and verifies its hashes before continuing.
 
 The refresh workspace owns all files needed for recovery, including repository scans under `repositories/`.
 Published reports are replaceable outputs; keep the workspace if you want to resume or redraw a run.
@@ -59,28 +75,62 @@ original paths; use the latest completed journal when inspecting those archived 
 
 ## Parallel refresh on GitHub Actions
 
-Run the [**Benchmark and report refresh** workflow](../../.github/workflows/benchmark-refresh.yml) manually.
-It first runs the benchmark smoke tests. Preparation then rebuilds the pinned dependencies, checks the project and snapshots its inputs once.
-GitHub runs each declared study on a separate runner, using the same source snapshot and parameters.
-The matrix comes from the Python study inventory, so adding a study also adds its CI job.
-There is no `max-parallel` setting: GitHub schedules as many jobs as the account's capacity and runner availability permit.
+Open the [CI pipeline](https://github.com/astrivant/hypothesis-helm/actions/workflows/ci.yml), select **Run workflow**,
+select `main`, enable **refresh**, and leave **pull-request** empty to commit verified publications back to `main`.
+Configure the protected-branch [publication token](../development.md#github-ci) first. The run is rejected if the branch
+changes during measurement. For a PR, select the open PR's head branch and enter its **pull-request** number instead.
+The expandable [Benchmark / refresh / scan stage](../../.github/workflows/stage-measure.yml) contains the study matrices.
+Test and Build run concurrently; once both pass, preparation rebuilds the pinned dependencies and generated
+references once. Eight verification jobs restore that generated snapshot, run project checks and partition the Python
+suite using `--suite-shard 1/8` through `8/8`. Each shard retains its JUnit report, including on failure.
+The final preparation job waits for all eight, then snapshots the verified sources and publishes the shared study inputs.
+GitHub runs studies using the same source snapshot and parameters. Error surface uses eight shards;
+stress and structural sparsity each use six. Each sharded study has a separate aggregation job that verifies all shards
+and generates its combined plots before publication. Structural sparsity keeps each case/repeat's strategy comparisons together.
+The remaining studies each use one runner, with their matrix drawn from the Python study inventory.
+That matrix has no `max-parallel` setting: GitHub schedules as many jobs as the account's capacity and runner availability permit.
 See [GitHub's matrix concurrency documentation](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstrategymax-parallel).
 
 Each study owns its output directory, status file and process journal. A failed study retains diagnostics without cancelling
 other studies. The final job requires every study to succeed, verifies the merged measurements, and publishes pages and plots
-under `studies/`, then runs Bitnami followed by Prometheus. Reports, studies, and the separate `refresh-resume-data` artifact
+under `studies/`, then commits final plots and summaries to the selected branch. The `refresh` option alone does not run new Bitnami or Prometheus scans; select their separate scan options to include them. Studies and the separate `refresh-resume-data` artifact
 are retained for 30 days.
-Set `HH_CI_RUNNER` to override the default `ubuntu-latest-8-cores` runner label.
+Study measurements, merging, plot publication and smoke checks use standard `ubuntu-latest` runners.
+Individual measurements run serially, or with at most four local workers in the scaling study; more CI shards do not increase
+parallelism inside each runner. Preparation verification uses eight `ubuntu-latest` runners, with one pytest worker per
+available CPU on each runner. Local preparation still runs the complete suite on one machine.
+The separate Bitnami and Prometheus scans each use 80 standard `ubuntu-latest` runners, with one path worker per available CPU
+when enough paths remain. Each runner tests a separate partition of every chart's values paths; aggregation requires all 80 shard reports.
+Each scan commits its Markdown, PDF, report figures and linked audit attachments under `docs/reports/bitnami/` or `docs/reports/prometheus/`
+to the branch selected with `--ref`, even without `refresh=true`. Raw scan data remains in Actions artifacts.
+Scans on the default branch require the same `BENCHMARK_PUBLISH_TOKEN` as refresh; this is checked before starting the scan.
+Bitnami uses the latest upstream commit by default. Set the repository Actions variable `BITNAMI_REMOTE_REF` to pin a commit, branch or tag;
+all shards use one resolved SHA, recorded in the reports and refreshed README case study. See [repeatable repository scans](../development.md#manual-repository-scans).
+When combined with refresh, report publication waits for the refresh commit. Bitnami publishes before Prometheus when both are requested.
+Publication uses ordinary fast-forward pushes and starts CI on the resulting report commit.
+Standard Linux runners provide 4 CPUs and 16 GB RAM for public repositories, where their execution is free.
+See [GitHub's standard runner specifications](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories).
+With all 80 shards active, each scan has 320 CPUs. Both scans together request 160 runners; GitHub's organization-wide concurrency limit
+can queue some shards alongside other CI jobs. GitHub Team defaults to 60 simultaneous standard-runner jobs.
+See [GitHub's concurrency limits](https://docs.github.com/en/actions/reference/limits#job-concurrency-limits-for-github-hosted-runners).
+Helm downloads, Python environments and native-build caches distinguish x64 from ARM64.
 
 After pushing the workflow changes, launch it with:
 
 ```sh
-gh workflow run benchmark-refresh.yml
+gh workflow run ci.yml --ref main -f refresh=true
+gh workflow run ci.yml --ref my-pr-branch -f refresh=true -f pull-request=123
+gh workflow run ci.yml --ref main -f bitnami-scan=true
+gh workflow run ci.yml --ref my-pr-branch -f bitnami-scan=true
 ```
 
 Local `bash scripts/project-run.sh hypothesis-helm-refresh` still runs timing studies sequentially on one machine to avoid CPU contention affecting
-measurements. Its `--workers` option controls independent operations within that machine; the GitHub matrix supplies separate
+measurements, followed by both repository scans. Its `--workers` option controls independent operations within that machine; the GitHub matrix supplies separate
 machines for concurrent studies. Each GitHub study job has a six-hour execution limit.
+
+The manual PR run is required before merge. Its status applies only to the measured commit and the graph-only commit it produces.
+A later source commit requires another manual run. The workflow rejects changed PR heads or bases before pushing,
+never force-pushes, and starts regular CI on its graph commit. See [the merge gate and repository settings](../development.md#github-ci).
 
 Sensitivity measures 48 input changes and all 1,128 pairs on the shared benchmark chart, with 64 structural components and a nine-minute budget.
 It retains the chart sources and mutation inputs, before publication and repository scans.

@@ -3,16 +3,16 @@
 <!-- toc:start -->
 **Table of contents**
 
-- [coordinator-36025-ab7347375e8c7d1c603de5a78f29568b](#coordinator-36025-ab7347375e8c7d1c603de5a78f29568b)
-- [worker-36044-badfc76279a0d2bdf15d475e44a225c3](#worker-36044-badfc76279a0d2bdf15d475e44a225c3)
-- [worker-36046-7faf62365a98e1dfa9c593c7333b7075](#worker-36046-7faf62365a98e1dfa9c593c7333b7075)
-- [worker-36047-23900f1861e6b1193d08dc5836c29638](#worker-36047-23900f1861e6b1193d08dc5836c29638)
-- [worker-36052-01f54125d079f002a319a52b1f525bbc](#worker-36052-01f54125d079f002a319a52b1f525bbc)
-- [worker-36053-12109a221eb87bdba518034b731fa12b](#worker-36053-12109a221eb87bdba518034b731fa12b)
+- [coordinator-3179-8bcff977636fd3d5c7142f418d3eed10](#coordinator-3179-8bcff977636fd3d5c7142f418d3eed10)
+- [worker-3194-79d668766dcbf8dfffa475430b53c2ec](#worker-3194-79d668766dcbf8dfffa475430b53c2ec)
+- [worker-3208-bb2d12e2e2459dec5a330f45f72216a4](#worker-3208-bb2d12e2e2459dec5a330f45f72216a4)
+- [worker-3211-de896d92083ce11923058461022c2c45](#worker-3211-de896d92083ce11923058461022c2c45)
+- [worker-3236-19e1cd396bd65ccf48e7810bf66a7748](#worker-3236-19e1cd396bd65ccf48e7810bf66a7748)
+- [worker-3239-a5a15145c022e114c70336a9171df8a1](#worker-3239-a5a15145c022e114c70336a9171df8a1)
 - [workers-combined](#workers-combined)
 <!-- toc:end -->
 
-[Benchmarking](<../../docs/benchmarking/README.md#flame-graphs-across-worker-cores>)
+[Benchmarking](../../docs/benchmarking/README.md#flame-graphs-across-worker-cores)
 
 Fresh captures from a separate scaling run with four cases and one or two workers.
 Profiling adds overhead, so these captures do not contribute to the uninstrumented timing studies.
@@ -24,44 +24,44 @@ Captured 6 profiles across 5 worker processes.
 Recording limits and incomplete captures are reported in the capture index (local run data).
 Raw captures (local run data) retain the measured stacks for redrawing.
 
-## coordinator-36025-ab7347375e8c7d1c603de5a78f29568b
+## coordinator-3179-8bcff977636fd3d5c7142f418d3eed10
 
-![coordinator-36025-ab7347375e8c7d1c603de5a78f29568b](coordinator-36025-ab7347375e8c7d1c603de5a78f29568b.png)
+![coordinator-3179-8bcff977636fd3d5c7142f418d3eed10](<coordinator-3179-8bcff977636fd3d5c7142f418d3eed10.png>)
 
-[Open zoomable SVG](coordinator-36025-ab7347375e8c7d1c603de5a78f29568b.svg)
+[Open zoomable SVG](<coordinator-3179-8bcff977636fd3d5c7142f418d3eed10.svg>)
 
-## worker-36044-badfc76279a0d2bdf15d475e44a225c3
+## worker-3194-79d668766dcbf8dfffa475430b53c2ec
 
-![worker-36044-badfc76279a0d2bdf15d475e44a225c3](worker-36044-badfc76279a0d2bdf15d475e44a225c3.png)
+![worker-3194-79d668766dcbf8dfffa475430b53c2ec](<worker-3194-79d668766dcbf8dfffa475430b53c2ec.png>)
 
-[Open zoomable SVG](worker-36044-badfc76279a0d2bdf15d475e44a225c3.svg)
+[Open zoomable SVG](<worker-3194-79d668766dcbf8dfffa475430b53c2ec.svg>)
 
-## worker-36046-7faf62365a98e1dfa9c593c7333b7075
+## worker-3208-bb2d12e2e2459dec5a330f45f72216a4
 
-![worker-36046-7faf62365a98e1dfa9c593c7333b7075](worker-36046-7faf62365a98e1dfa9c593c7333b7075.png)
+![worker-3208-bb2d12e2e2459dec5a330f45f72216a4](<worker-3208-bb2d12e2e2459dec5a330f45f72216a4.png>)
 
-[Open zoomable SVG](worker-36046-7faf62365a98e1dfa9c593c7333b7075.svg)
+[Open zoomable SVG](<worker-3208-bb2d12e2e2459dec5a330f45f72216a4.svg>)
 
-## worker-36047-23900f1861e6b1193d08dc5836c29638
+## worker-3211-de896d92083ce11923058461022c2c45
 
-![worker-36047-23900f1861e6b1193d08dc5836c29638](worker-36047-23900f1861e6b1193d08dc5836c29638.png)
+![worker-3211-de896d92083ce11923058461022c2c45](<worker-3211-de896d92083ce11923058461022c2c45.png>)
 
-[Open zoomable SVG](worker-36047-23900f1861e6b1193d08dc5836c29638.svg)
+[Open zoomable SVG](<worker-3211-de896d92083ce11923058461022c2c45.svg>)
 
-## worker-36052-01f54125d079f002a319a52b1f525bbc
+## worker-3236-19e1cd396bd65ccf48e7810bf66a7748
 
-![worker-36052-01f54125d079f002a319a52b1f525bbc](worker-36052-01f54125d079f002a319a52b1f525bbc.png)
+![worker-3236-19e1cd396bd65ccf48e7810bf66a7748](<worker-3236-19e1cd396bd65ccf48e7810bf66a7748.png>)
 
-[Open zoomable SVG](worker-36052-01f54125d079f002a319a52b1f525bbc.svg)
+[Open zoomable SVG](<worker-3236-19e1cd396bd65ccf48e7810bf66a7748.svg>)
 
-## worker-36053-12109a221eb87bdba518034b731fa12b
+## worker-3239-a5a15145c022e114c70336a9171df8a1
 
-![worker-36053-12109a221eb87bdba518034b731fa12b](worker-36053-12109a221eb87bdba518034b731fa12b.png)
+![worker-3239-a5a15145c022e114c70336a9171df8a1](<worker-3239-a5a15145c022e114c70336a9171df8a1.png>)
 
-[Open zoomable SVG](worker-36053-12109a221eb87bdba518034b731fa12b.svg)
+[Open zoomable SVG](<worker-3239-a5a15145c022e114c70336a9171df8a1.svg>)
 
 ## workers-combined
 
-![workers-combined](workers-combined.png)
+![workers-combined](<workers-combined.png>)
 
-[Open zoomable SVG](workers-combined.svg)
+[Open zoomable SVG](<workers-combined.svg>)

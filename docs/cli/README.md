@@ -145,6 +145,13 @@ usage: helm hypothesis export-minimal-values [-h] [--filename FILENAME] [--helm 
                                              [--schema-version SCHEMA_VERSION]
                                              [--schema-cache-dir SCHEMA_CACHE_DIR]
                                              [--schema-offline]
+                                             [--log-color [{auto,always,never}]]
+                                             [--log-file PATH] [--config CONFIG]
+                                             [--character-sets {ascii,unicode}]
+                                             [--renderer-policy {auto,native,strict}]
+                                             [--yaml-parser {ruamel,ruamel-safe,pyyaml}]
+                                             [--ignore CODE]
+                                             [--disable-codes CODE[,CODE...]]
                                              source
 
 Create an example minimal values file beside each chart found in a local directory.
@@ -168,6 +175,25 @@ options:
                         Kubernetes schema version: latest or X.Y.Z
   --schema-cache-dir SCHEMA_CACHE_DIR
   --schema-offline      reuse cached schemas without network access
+  --log-color [{auto,always,never}]
+                        color log severity labels; bare flag: always; auto: terminals
+                        unless NO_COLOR is set; default: never
+  --log-file PATH       append logs to PATH; default: stdout (-), or stderr when
+                        streaming manifests
+  --config CONFIG       finding and input-domain policy YAML; default: .hypothesis-
+                        helm.yaml in the working directory
+  --character-sets {ascii,unicode}
+                        generated text alphabet; overrides config; default: ascii
+  --renderer-policy {auto,native,strict}
+                        auto controls supported random inputs with visible native
+                        fallback (default); native uses Helm; strict requires replay
+  --yaml-parser {ruamel,ruamel-safe,pyyaml}
+                        manifest parser backend; overrides yaml_parser in config;
+                        default: ruamel, or the saved suite's parser
+  --ignore CODE         disable one built-in check; repeat to add codes
+  --disable-codes CODE[,CODE...]
+                        disable comma-delimited finding codes; adds to --ignore and
+                        the config file; repeatable
 ~~~
 
 </details>
@@ -188,8 +214,8 @@ usage: helm hypothesis scan [-h] [--helm-repository] [--chart-version CHART_VERS
                             [--no-cache] [--jobs JOBS] [--permutations PERMUTATIONS]
                             [--filter] [--fail [{info,warning,error}]] [--seed SEED]
                             [--build-dependencies | --no-build-dependencies]
-                            [--pca-samples N] [--pca-timeout PCA_TIMEOUT]
-                            [--max-mutations N]
+                            [--max-depth N|inf] [--pca-samples N]
+                            [--pca-timeout PCA_TIMEOUT] [--max-mutations N]
                             [--sensitivity-timeout SENSITIVITY_TIMEOUT]
                             [--filter-adaptive]
                             [--sampling-calibration SAMPLING_CALIBRATION]
@@ -256,6 +282,8 @@ options:
   --seed SEED
   --build-dependencies, --no-build-dependencies
                         build locked dependencies in temporary chart copies
+  --max-depth N|inf     dependency levels to traverse: inf is unlimited (default), 0
+                        tests only each root chart, 1 includes direct dependencies
   --pca-samples N       with --report, measure up to N reference configurations per
                         chart for output PCA; 0 disables it (default: 64)
   --pca-timeout PCA_TIMEOUT
@@ -578,8 +606,9 @@ options:
 <summary>helm hypothesis test</summary>
 
 ~~~text
-usage: helm hypothesis test [-h] [--report [PATH]] [--pca-samples N]
-                            [--pca-timeout PCA_TIMEOUT] [--max-mutations N]
+usage: helm hypothesis test [-h] [--report [PATH]] [--max-depth N|inf]
+                            [--pca-samples N] [--pca-timeout PCA_TIMEOUT]
+                            [--max-mutations N]
                             [--sensitivity-timeout SENSITIVITY_TIMEOUT]
                             [--values VALUES] [--chart-timeout CHART_TIMEOUT]
                             [--scan-timeout SCAN_TIMEOUT]
@@ -587,8 +616,8 @@ usage: helm hypothesis test [-h] [--report [PATH]] [--pca-samples N]
                             [--fail [{info,warning,error}]]
                             [--max-examples MAX_EXAMPLES] [--time-limit DURATION]
                             [--paths | --exhaustive | --whole-chart |
-                            --permutations N] [--filter] [--trim-random N]
-                            [--trim-topology N] [--expand-failures]
+                            --permutations N] [--filter] [--filter-random N]
+                            [--filter-topology N] [--expand-failures]
                             [--prune-equivalent] [--match MATCH] [--collect-only]
                             [--max-cases MAX_CASES] [--max-candidates MAX_CANDIDATES]
                             [--exhaustive-threshold EXHAUSTIVE_THRESHOLD]
@@ -631,6 +660,8 @@ options:
   -h, --help            show this help message and exit
   --report [PATH]       write combined Markdown/PDF; default:
                         docs/reports/<dir>_<epoch>_report
+  --max-depth N|inf     dependency levels to traverse: inf is unlimited (default), 0
+                        tests only each root chart, 1 includes direct dependencies
   --pca-samples N       with --report, measure up to N reference configurations per
                         chart for output PCA; 0 disables it (default: 64)
   --pca-timeout PCA_TIMEOUT
@@ -661,8 +692,7 @@ options:
   --whole-chart         sample whole-chart inputs
   --permutations N      cover valid N-way finite interactions; non-finite charts fall
                         back to path sampling
-  --trim-random, --trim N
-                        retain a seeded quarter of finite permutation cases per step;
+  --filter-random N     retain a seeded quarter of finite permutation cases per step;
                         default: 0
   --prune-equivalent    skip Helm only for proved output equivalence to a successful
                         render
@@ -770,11 +800,11 @@ options:
                         the config file; repeatable
 
 filtering:
-  Use --filter or the individual methods below; random trimming is independent.
+  Use --filter or the individual methods below; random filtering is independent.
 
-  --filter              enable --trim-topology 2 and --expand-failures
-  --trim-topology N     thin symbolic output/branch regions; retain representatives
-                        and unknowns; combines with --trim-random
+  --filter              enable --filter-topology 2 and --expand-failures
+  --filter-topology N   thin symbolic output/branch regions; retain representatives
+                        and unknowns; combines with --filter-random
   --expand-failures     test omitted members of failed symbolic regions within the
                         execution budget
 ~~~

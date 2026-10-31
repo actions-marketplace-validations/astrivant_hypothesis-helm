@@ -17,6 +17,8 @@
 - [Citation](#citation)
 <!-- toc:end -->
 
+[![Python coverage](https://raw.githubusercontent.com/astrivant/hypothesis-helm/gh-pages/badges/coverage.svg)](https://github.com/astrivant/hypothesis-helm/actions/workflows/ci.yml)
+
 Test Helm charts with automatically generated `values.yaml` inputs. Built on Python's
 Hypothesis<sup>[\[1\]](https://github.com/HypothesisWorks/hypothesis/)</sup> testing framework, this tool
 generates inputs from declared or inferred types<sup>[\[2\]](docs/inputs/README.md#declared-and-inferred-types)</sup>,
@@ -104,6 +106,9 @@ The same idea applies beyond quoting:
 | `scan SOURCE` | Testing charts fetched from remote repositories. | Fetches a Git repository, Helm repository/chart, public Helm index, or OCI chart, then discovers and tests its charts. Local paths use `test`. |
 
 `test` and `scan` infer input-generation strategies when a chart has no values schema.
+They default to `--max-depth inf`, preserving unlimited dependency traversal. Use `--max-depth 0` to restrict
+discovery and input traversal to each root chart, `1` to include direct dependencies, or a larger value for deeper
+dependencies. Helm still renders the full chart with its dependencies.
 Recursive testing builds dependencies in isolated copies; single-chart suite controls
 use dependencies already available in the chart. `audit` also works without a schema. `--filter` restricts
 generation before traversal. Skipped charts and incomplete coverage remain explicit.
@@ -176,6 +181,7 @@ See the [production promotion guide](docs/ci/README.md#production-promotion) for
 
 ## Guides
 
+- [How schemas become tests](docs/input-domains/README.md#how-schemas-become-tests): input ranges, generated configurations and what the tests assert.
 - [Input domains](docs/input-domains/README.md): constrain generated values using destination schemas or chart-specific policies.
 
 Disable selected checks with [stable rule codes and an ignore file](docs/rules/README.md).
@@ -228,6 +234,9 @@ Its dependency graphs are also in the [topology catalog](<studies/chart-topologi
 -->
 
 ## Development
+
+[CI pipeline](https://github.com/astrivant/hypothesis-helm/actions/workflows/ci.yml): checks, chart validation, packaging,
+manual benchmark refreshes and tag-only [verified PyPI and GitHub releases](docs/releases.md) in one run. See [CI controls](docs/development.md#github-ci).
 
 See [dependency maintenance](docs/dependencies.md) for version pins, nested Go modules, source catalogs and upgrade checks.
 
@@ -368,6 +377,13 @@ usage: helm hypothesis export-minimal-values [-h] [--filename FILENAME] [--helm 
                                              [--schema-version SCHEMA_VERSION]
                                              [--schema-cache-dir SCHEMA_CACHE_DIR]
                                              [--schema-offline]
+                                             [--log-color [{auto,always,never}]]
+                                             [--log-file PATH] [--config CONFIG]
+                                             [--character-sets {ascii,unicode}]
+                                             [--renderer-policy {auto,native,strict}]
+                                             [--yaml-parser {ruamel,ruamel-safe,pyyaml}]
+                                             [--ignore CODE]
+                                             [--disable-codes CODE[,CODE...]]
                                              source
 
 Create an example minimal values file beside each chart found in a local directory.
@@ -391,6 +407,25 @@ options:
                         Kubernetes schema version: latest or X.Y.Z
   --schema-cache-dir SCHEMA_CACHE_DIR
   --schema-offline      reuse cached schemas without network access
+  --log-color [{auto,always,never}]
+                        color log severity labels; bare flag: always; auto: terminals
+                        unless NO_COLOR is set; default: never
+  --log-file PATH       append logs to PATH; default: stdout (-), or stderr when
+                        streaming manifests
+  --config CONFIG       finding and input-domain policy YAML; default: .hypothesis-
+                        helm.yaml in the working directory
+  --character-sets {ascii,unicode}
+                        generated text alphabet; overrides config; default: ascii
+  --renderer-policy {auto,native,strict}
+                        auto controls supported random inputs with visible native
+                        fallback (default); native uses Helm; strict requires replay
+  --yaml-parser {ruamel,ruamel-safe,pyyaml}
+                        manifest parser backend; overrides yaml_parser in config;
+                        default: ruamel, or the saved suite's parser
+  --ignore CODE         disable one built-in check; repeat to add codes
+  --disable-codes CODE[,CODE...]
+                        disable comma-delimited finding codes; adds to --ignore and
+                        the config file; repeatable
 ~~~
 
 </details>
@@ -409,8 +444,8 @@ usage: helm hypothesis scan [-h] [--helm-repository] [--chart-version CHART_VERS
                             [--no-cache] [--jobs JOBS] [--permutations PERMUTATIONS]
                             [--filter] [--fail [{info,warning,error}]] [--seed SEED]
                             [--build-dependencies | --no-build-dependencies]
-                            [--pca-samples N] [--pca-timeout PCA_TIMEOUT]
-                            [--max-mutations N]
+                            [--max-depth N|inf] [--pca-samples N]
+                            [--pca-timeout PCA_TIMEOUT] [--max-mutations N]
                             [--sensitivity-timeout SENSITIVITY_TIMEOUT]
                             [--filter-adaptive]
                             [--sampling-calibration SAMPLING_CALIBRATION]
@@ -477,6 +512,8 @@ options:
   --seed SEED
   --build-dependencies, --no-build-dependencies
                         build locked dependencies in temporary chart copies
+  --max-depth N|inf     dependency levels to traverse: inf is unlimited (default), 0
+                        tests only each root chart, 1 includes direct dependencies
   --pca-samples N       with --report, measure up to N reference configurations per
                         chart for output PCA; 0 disables it (default: 64)
   --pca-timeout PCA_TIMEOUT
@@ -791,8 +828,9 @@ options:
 <summary>helm hypothesis test</summary>
 
 ~~~text
-usage: helm hypothesis test [-h] [--report [PATH]] [--pca-samples N]
-                            [--pca-timeout PCA_TIMEOUT] [--max-mutations N]
+usage: helm hypothesis test [-h] [--report [PATH]] [--max-depth N|inf]
+                            [--pca-samples N] [--pca-timeout PCA_TIMEOUT]
+                            [--max-mutations N]
                             [--sensitivity-timeout SENSITIVITY_TIMEOUT]
                             [--values VALUES] [--chart-timeout CHART_TIMEOUT]
                             [--scan-timeout SCAN_TIMEOUT]
@@ -800,8 +838,8 @@ usage: helm hypothesis test [-h] [--report [PATH]] [--pca-samples N]
                             [--fail [{info,warning,error}]]
                             [--max-examples MAX_EXAMPLES] [--time-limit DURATION]
                             [--paths | --exhaustive | --whole-chart |
-                            --permutations N] [--filter] [--trim-random N]
-                            [--trim-topology N] [--expand-failures]
+                            --permutations N] [--filter] [--filter-random N]
+                            [--filter-topology N] [--expand-failures]
                             [--prune-equivalent] [--match MATCH] [--collect-only]
                             [--max-cases MAX_CASES] [--max-candidates MAX_CANDIDATES]
                             [--exhaustive-threshold EXHAUSTIVE_THRESHOLD]
@@ -844,6 +882,8 @@ options:
   -h, --help            show this help message and exit
   --report [PATH]       write combined Markdown/PDF; default:
                         docs/reports/<dir>_<epoch>_report
+  --max-depth N|inf     dependency levels to traverse: inf is unlimited (default), 0
+                        tests only each root chart, 1 includes direct dependencies
   --pca-samples N       with --report, measure up to N reference configurations per
                         chart for output PCA; 0 disables it (default: 64)
   --pca-timeout PCA_TIMEOUT
@@ -874,8 +914,7 @@ options:
   --whole-chart         sample whole-chart inputs
   --permutations N      cover valid N-way finite interactions; non-finite charts fall
                         back to path sampling
-  --trim-random, --trim N
-                        retain a seeded quarter of finite permutation cases per step;
+  --filter-random N     retain a seeded quarter of finite permutation cases per step;
                         default: 0
   --prune-equivalent    skip Helm only for proved output equivalence to a successful
                         render
@@ -983,11 +1022,11 @@ options:
                         the config file; repeatable
 
 filtering:
-  Use --filter or the individual methods below; random trimming is independent.
+  Use --filter or the individual methods below; random filtering is independent.
 
-  --filter              enable --trim-topology 2 and --expand-failures
-  --trim-topology N     thin symbolic output/branch regions; retain representatives
-                        and unknowns; combines with --trim-random
+  --filter              enable --filter-topology 2 and --expand-failures
+  --filter-topology N   thin symbolic output/branch regions; retain representatives
+                        and unknowns; combines with --filter-random
   --expand-failures     test omitted members of failed symbolic regions within the
                         execution budget
 ~~~

@@ -19,7 +19,7 @@
 - [Strategy matrix](#strategy-matrix)
 - [Output-space PCA](#output-space-pca)
 - [Failure expansion](#failure-expansion)
-- [Topology distributions and trim depth](#topology-distributions-and-trim-depth)
+- [Topology distributions and filter level](#topology-distributions-and-filter-level)
 - [Chart nesting at permutation strength eight](#chart-nesting-at-permutation-strength-eight)
 - [Sweep chart breadth and depth](#sweep-chart-breadth-and-depth)
 <!-- toc:end -->
@@ -183,7 +183,8 @@ defines the six coefficients and explains where the approximation can fail.
 
 Optional [symbolic regression](response-surface.md#optional-symbolic-regression)
 compares PySR equations with quadratics on reserved cells and seeds, using retained measurements without rerunning Helm.
-See the [quick comparison](<../../studies/error-surface/symbolic/README.md>) for equations, validation scores and plots.
+Run `symbolic-surface` on retained measurements to generate equations, validation scores and plots.
+These optional reports are not produced by standard CI refreshes.
 
 ![Error rate and failure clustering](<../../studies/error-surface/clustering-error-recall.png>)
 
@@ -273,9 +274,9 @@ including six path workers per chart in the repository tests.
 
 The [operation inventory](../../pkg/hypothesis_helm_benchmarking/refresh/plan.py) declares
 all declared studies, fresh profiling captures, diagrams, verification gates, repository
-reports, and documentation updates. The preserved local [Workgraph](../../pkg/pipeline) scheduler runs this inventory.
-The Helm-specific inventory and Bash commands ship in the benchmarking package. The separate [Reflow](https://github.com/astrivant/reflow) project
-continues scheduler development independently; existing benchmark runs retain the local implementation.
+reports, and documentation updates. The benchmarking package's
+[command queue](../../pkg/hypothesis_helm_benchmarking/refresh/operations.py) runs this inventory.
+The queue, inventory, and Bash commands ship together in the benchmarking package.
 
 Refresh workspaces live under `.cache/refresh/refresh-<epoch>/`. Each run keeps its
 `operations.json` journal, verification records, source snapshots and operation logs there.
@@ -320,11 +321,24 @@ ceilings, checks error-rate endpoints and intermediate cells across every method
 and checks chart replay and topology plots. These short runs verify the
 automation; their timings are not performance comparisons.
 
-For the complete hosted run, open **Actions > Benchmark and report refresh > Run workflow**.
-This dedicated manual workflow runs the full refresh and uploads measurements, plots,
-reports, and diagnostic logs for 30 days. It uses HTTPS for public submodules and
-leaves committing regenerated files to the reviewer. The workflow has a six-hour
-job limit; interrupted runs retain available artifacts and report incomplete status.
+To refresh `main`, open **Actions > CI > Run workflow**, select `main`, enable **refresh**, and leave the PR number empty.
+The workflow commits verified graphs and summaries directly to `main`, provided its head has not changed during measurement.
+Configure the protected-branch [publication token](../development.md#github-ci) before starting the run.
+Before merging a PR, select its head branch instead and enter the PR number.
+The manual study matrix verifies and commits updated graphs and summaries to that branch, then starts CI on the graph commit.
+Measurements and diagnostic logs remain in artifacts for 30 days; raw LFS data is not committed.
+The [required PR benchmark gate](../development.md#github-ci) rejects stale runs. Each study job has a six-hour limit.
+Study measurements, plot generation and smoke checks use standard `ubuntu-latest` runners.
+The error-surface study runs across eight runners; stress runs across six.
+Most measurements are serial within each runner; the scaling study uses at most four workers.
+Preparation and the separate repository scans also use standard `ubuntu-latest` runners.
+Bitnami and Prometheus each use 80 shards, with one path worker per available CPU; aggregation verifies all 80 reports before publication.
+Every shard retains all methods for each assigned population, with the same seeds and method order as a serial run.
+Each study has its own merge job, which rejects missing, duplicated or incompatible shards before generating the combined plots.
+Stress assigns whole progression steps to shards and preserves the generated recipes alongside the merged measurements.
+Measurements run serially within each shard to avoid concurrent timings competing for the same CPU.
+GitHub's available concurrency controls when the jobs start; runner count does not guarantee a proportional speedup.
+Use the local full refresh command above when you also want fresh Bitnami and Prometheus scans.
 
 Render an exported compiler dependency graph with Matplotlib:
 
@@ -379,8 +393,8 @@ Use each command's `--help` for options.
 
 The figures below use local Python workers and the standard chart (local run data).
 <!-- refresh:performance:start -->
-With Helm `v4.3.0+gbec5b06`, pruning completed **153,190 checks with 256 renders**, compared
-with **10,852 checks** without pruning. Each run had a **9-minute budget**; 1 run was measured per method.
+With Helm `v4.3.0+gbec5b06`, pruning completed **86,478 checks with 256 renders**, compared
+with **12,738 checks** without pruning. Each run had a **9-minute budget**; 1 run was measured per method.
 <!-- refresh:performance:end -->
 Raw measurements (local run data), CSV (local run data), and
 [refresh provenance](refresh.md) include the host and run details.
@@ -459,7 +473,7 @@ for the added behavior and checks the rendered manifests against them.
 Fault injection (`--bug-percent`, `--bug-orders`, `--bug-seed`) remains available.
 
 The [topology preset](../../pkg/hypothesis_helm_benchmarking/assets/fixture/topology.yaml) has 1,024 possible inputs for
-complete comparisons. See [sampling controls and complexity](../execution/README.md#optional-trimming).
+complete comparisons. See [sampling controls and complexity](../execution/README.md#optional-filtering).
 
 ```sh
 hypothesis-helm-benchmark --parameters pkg/hypothesis_helm_benchmarking/assets/fixture/topology.yaml sparsity \
@@ -483,7 +497,7 @@ Both presets enable failure expansion; paired expansion-off columns isolate its 
 
 ```sh
 hypothesis-helm-benchmark matrix \
-  --input-complexity 10 --trim-level 2 --seed 2026 --time-limit 9m \
+  --input-complexity 10 --filter-level 2 --seed 2026 --time-limit 9m \
   --output .cache/benchmarks/strategy-matrix
 ```
 
@@ -494,14 +508,14 @@ than assuming every parameter is Boolean.
 
 ## Output-space PCA
 
-[Before and after trimming, with 5% seeded errors](<../../studies/pca/README.md>).
-Compare random trimming, topology trimming, and both across the six structural
+[Before and after filtering, with 5% seeded errors](<../../studies/pca/README.md>).
+Compare random filtering, topology filtering, and both across the six structural
 cases. Each category keeps fixed PCA axes and reports exact error recall and
 output coverage alongside the projection.
 
 ```sh
 hypothesis-helm-benchmark pca \
-  --input-complexity 10 --error-percent 5 --trim-level 2 \
+  --input-complexity 10 --error-percent 5 --filter-level 2 \
   --time-limit 9m --output .cache/benchmarks/pca
 ```
 
@@ -513,15 +527,15 @@ exercised, and records the additional physical renders.
 
 ```sh
 hypothesis-helm-benchmark expansion \
-  --input-complexity 10 --error-percent 5 --trim-level 2 \
+  --input-complexity 10 --error-percent 5 --filter-level 2 \
   --time-limit 9m --output .cache/benchmarks/expansion
 ```
 
-## Topology distributions and trim depth
+## Topology distributions and filter level
 
 [Generate mixed chart structures](<../../studies/structure-mixtures/README.md>) with seeded category
-weights and shared input wiring. [Compare trim depths 0–5](<../../studies/structure-depth/README.md>)
-with random trimming disabled and failure expansion enabled.
+weights and shared input wiring. [Compare filter levels 0–5](<../../studies/structure-depth/README.md>)
+with random filtering disabled and failure expansion enabled.
 
 ## Chart nesting at permutation strength eight
 

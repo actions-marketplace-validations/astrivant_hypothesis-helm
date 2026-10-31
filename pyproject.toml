@@ -33,7 +33,6 @@ classifiers = [
 ]
 packages = [
     {include = "hypothesis_helm", from = "pkg"},
-    {include = "pipeline", from = "pkg"},
     {include = "hypothesis_helm_catalog", from = "pkg"},
 ]
 include = [
@@ -78,6 +77,7 @@ types-PyYAML = "^6.0"
 cogapp = ">=3.6,<4"
 numpy = ">=2,<3"
 pytest-xdist = ">=3.8,<4"
+pytest-cov = ">=7,<8"
 setuptools = ">=77"
 
 [tool.poetry.scripts]
@@ -87,7 +87,6 @@ hypothesis-helm-catalog = "hypothesis_helm_catalog.builder:main"
 hypothesis-helm-docs = "hypothesis_helm.reporting.documentation.contents:main"
 hypothesis-helm-sensitivity = "hypothesis_helm.analysis.cli:main"
 hypothesis-helm-report-figures = "hypothesis_helm.analysis.repository:main"
-pipeline-example = "pipeline.example:main"
 hypothesis-helm-path-worker = "hypothesis_helm.execution.workers.path_queue:main"
 hypothesis-helm = "hypothesis_helm.cli:main"
 hypothesis-helm-complexity = "hypothesis_helm.compiler.passes.complexity:main"
@@ -101,8 +100,13 @@ requires = ["poetry-core>=2.0,<3.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.pytest.ini_options]
-testpaths = ["pkg/hypothesis_helm/tests"]
+testpaths = ["pkg/hypothesis_helm/tests", "tests"]
 markers = ["integration: requires Helm", "astrivant: optional neighboring Astrivant chart", "hypothesis_helm_path(path): schema path exercised by a generated test"]
+
+[tool.coverage.run]
+relative_files = true
+source = ["pkg/hypothesis_helm", "pkg/hypothesis_helm_catalog", "pkg/hypothesis_helm_benchmarking"]
+omit = ["*/tests/*", "*/assets/*"]
 
 [tool.ruff]
 line-length = 140

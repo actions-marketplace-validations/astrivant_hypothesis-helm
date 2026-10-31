@@ -2,10 +2,10 @@
 Verify refreshed artifacts, scan provenance, and local documentation links.
 """
 
+import argparse
 import hashlib
 import json
 import re
-import sys
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -14,7 +14,11 @@ from hypothesis_helm_benchmarking.reporting.publication import STUDIES, document
 __all__ = ()
 
 
-root = Path(sys.argv[1])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("root", type=Path)
+parser.add_argument("--benchmarks-only", action="store_true", help="verify studies without requiring fresh repository scans")
+args = parser.parse_args()
+root = args.root
 benchmarks = Path("docs/benchmarking")
 checksums = json.loads((root / "sha256.json").read_text())
 documentation_edits = {}
@@ -59,7 +63,8 @@ for name, expected in sources.items():
     assert hashlib.sha256((root / "frozen-source" / name).read_bytes()).hexdigest() == expected, f"Measured application changed: {name}"
 
 scans = {}
-for name, directory in json.loads((root / "provenance.json").read_text())["repository_scans"].items():
+repositories = {} if args.benchmarks_only else json.loads((root / "provenance.json").read_text())["repository_scans"]
+for name, directory in repositories.items():
     run = Path(directory)
     verification = json.loads((run / "verification.json").read_text())
     assert verification["sampled_counterexamples_with_excluded_controls"] == 0
@@ -70,17 +75,34 @@ for name, directory in json.loads((root / "provenance.json").read_text())["repos
         assert hashlib.sha256(path.read_bytes()).hexdigest() == expected, path
     scans[name] = {"retained_files": len(ledger), **verification}
 
-documents = [Path("README.md"), Path("docs/reports/bitnami.md"), Path("docs/reports/prometheus.md")]
+documents = [Path("README.md")]
+if not args.benchmarks_only:
+    documents.extend([Path("docs/reports/bitnami.md"), Path("docs/reports/prometheus.md")])
 documents.append(benchmarks / "README.md")
 documents.extend(STUDIES.rglob("*.md"))
 links = 0
+missing_links = []
 for document in documents:
-    fenced = False
+    fence = ""
+    comment = False
     for line in document.read_text().splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
+        if fence:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(len(fence)) + r",}\s*", line):
+                fence = ""
             continue
-        if fenced:
+        # Unpublished summaries remain in HTML comments, including links to absent reports.
+        if comment:
+            if "-->" not in line:
+                continue
+            line = line.split("-->", 1)[1]
+            comment = False
+        line = re.sub(r"<!--.*?-->", "", line)
+        if "<!--" in line:
+            line = line.split("<!--", 1)[0]
+            comment = True
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+        if marker:
+            fence = marker[1]
             continue
         for target in re.findall(r"\]\(([^)\n]+)\)", line):
             target = target.split(' "', 1)[0].strip("<>")
@@ -88,8 +110,11 @@ for document in documents:
             if parsed.scheme or parsed.netloc or not parsed.path:
                 continue
             destination = document.parent / unquote(parsed.path)
-            assert destination.exists(), (document, target)
+            if not destination.exists():
+                missing_links.append(f"{document}: {target}")
             links += 1
+
+assert not missing_links, "Broken publication links:\n" + "\n".join(missing_links)
 
 result = {
     "verified_benchmark_artifacts": len(checksums) - len(documentation_edits),
