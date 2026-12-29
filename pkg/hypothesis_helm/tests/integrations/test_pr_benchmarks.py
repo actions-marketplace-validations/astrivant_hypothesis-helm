@@ -2,12 +2,13 @@
 Exercise manual benchmark validation and graph commits against isolated Git repositories.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
-from textwrap import dedent
 
 import pytest
 
@@ -30,7 +31,11 @@ def git(directory: Path, *arguments: str) -> str:
     return subprocess.run(
         ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *arguments],
         cwd=directory,
-        env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"},
+        env={
+            **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+        },
         check=True,
         capture_output=True,
         text=True,
@@ -38,17 +43,20 @@ def git(directory: Path, *arguments: str) -> str:
 
 
 @pytest.fixture
-def checkout(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path, dict[str, str]]:
+def checkout(tmp_path: Path, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, dict[str, str]]:
     """
     Create a measured branch checkout and stub only GitHub's network calls.
 
     Args:
         tmp_path (Path): Isolated repository, remote, metadata and executable directory.
         request (pytest.FixtureRequest): Optional branch name, defaulting to an open PR's feature branch.
+        monkeypatch (pytest.MonkeyPatch): Simulate the source-index environment inherited by Git hooks.
 
     Returns:
         tuple[Path, Path, dict[str, str]]: Checkout, bare remote and script environment.
     """
+    # A hook-owned relative index belongs to its source checkout, while each synthetic repository owns its own index.
+    monkeypatch.setenv("GIT_INDEX_FILE", ".git/index")
     branch = str(getattr(request, "param", "feature"))
     work, remote, binary = (tmp_path / name for name in ("work", "remote.git", "bin"))
     for path in (work, remote, binary):
@@ -56,6 +64,8 @@ def checkout(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path
     git(remote, "init", "--bare")
     git(work, "init", "-b", branch)
     (work / "studies/demo").mkdir(parents=True)
+    (work / "docs/benchmarking").mkdir(parents=True)
+    (work / "docs/benchmarking/README.md").write_text("Benchmark documentation\n")
     (work / "README.md").write_text("Original summary\n")
     (work / "studies/demo/plot.png").write_bytes(b"old graph")
     (work / "studies/demo/data.json").write_text("{}")
@@ -72,25 +82,23 @@ def checkout(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path
         "base": {"repo": {"full_name": "owner/project"}, "sha": "b" * 40, "ref": "main"},
     }
     (work / "pr.json").write_text(json.dumps(metadata))
-    executable = binary / "gh"
-    executable.write_text(
-        dedent(f"""
-            #!{sys.executable}
-            import json
-            import sys
-            from pathlib import Path
-            with Path('gh-calls.jsonl').open('a') as output:
-                output.write(json.dumps(sys.argv[1:]) + '\\n')
-            if sys.argv[1:3] == ['api', 'repos/owner/project/pulls/123']:
-                print(Path('pr.json').read_text())
-            """).lstrip()
-    )
-    executable.chmod(0o755)
+    # Share the real Git-object API fixture with the generated-tree publication tests.
+    (binary / "gh").symlink_to(PROJECT_ROOT / "tests/integrations/fixtures/benchmark-gh")
+    (binary / "poetry").symlink_to(PROJECT_ROOT / "tests/integrations/fixtures/benchmark-poetry")
     environment = {
-        **os.environ,
+        **{key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
         "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Fixture Author",
+        "GIT_AUTHOR_EMAIL": "fixture@example.invalid",
+        "GIT_COMMITTER_NAME": "Fixture Author",
+        "GIT_COMMITTER_EMAIL": "fixture@example.invalid",
+        "BENCHMARK_PUBLICATION_PYTHON": sys.executable,
+        "BENCHMARK_GH_METADATA": str(work / "pr.json"),
+        "BENCHMARK_GH_REMOTE": str(remote),
+        "BENCHMARK_GH_CALLS": str(work / "api-calls.jsonl"),
+        "BENCHMARK_GH_COMMANDS": str(work / "gh-calls.jsonl"),
         "GITHUB_REPOSITORY": "owner/project",
         "GITHUB_SHA": sha,
         "GITHUB_REF": f"refs/heads/{branch}",
@@ -103,10 +111,10 @@ def checkout(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Path, Path
     return work, remote, environment
 
 
-@pytest.mark.parametrize("damage", [None, "head", "base", "fork", "closed", "draft", "main", "number"])
+@pytest.mark.parametrize("damage", [None, "head", "fork", "closed", "draft", "main", "number"])
 def test_request_rejects_stale_or_ineligible_prs(checkout: tuple[Path, Path, dict[str, str]], damage: str | None) -> None:
     """
-    Bind permission to an open PR's exact head and, when supplied, its original base.
+    Bind permission to an open PR's exact head at the start of a run.
 
     Args:
         checkout (tuple[Path, Path, dict[str, str]]): Isolated Git and GitHub fixtures.
@@ -119,8 +127,6 @@ def test_request_rejects_stale_or_ineligible_prs(checkout: tuple[Path, Path, dic
     metadata = json.loads((work / "pr.json").read_text())
     if damage == "head":
         metadata["head"]["sha"] = "c" * 40
-    elif damage == "base":
-        environment["EXPECTED_BASE_SHA"] = "c" * 40
     elif damage == "fork":
         metadata["head"]["repo"]["full_name"] = "other/fork"
     elif damage == "closed":
@@ -155,7 +161,7 @@ def test_publication_commits_only_final_outputs_and_rechecks_ci(checkout: tuple[
         changed (bool): Whether the benchmark produced different final publications.
 
     Returns:
-        None: PR graphs explicitly start CI; main uses push CI; unchanged outputs avoid empty commits.
+        None: PR graphs start CI, main uses push CI, and provenance records the measured source.
     """
     work, remote, environment = checkout
     if changed:
@@ -167,10 +173,11 @@ def test_publication_commits_only_final_outputs_and_rechecks_ci(checkout: tuple[
     result = subprocess.run(["bash", str(SCRIPT), "commit"], cwd=work, env=environment, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     sha = git(remote, "rev-parse", environment["GITHUB_REF"])
-    assert (sha != environment["GITHUB_SHA"]) is changed
-    assert (work / "outputs").read_text() == f"sha={sha}\n"
+    assert sha != environment["GITHUB_SHA"]
+    assert (work / "outputs").read_text() == f"sha={sha}\npublication=branch\n"
+    assert environment["GITHUB_SHA"] in git(remote, "show", f"{sha}:docs/benchmarking/benchmark-source.md")
     calls = (work / "gh-calls.jsonl").read_text() if (work / "gh-calls.jsonl").exists() else ""
-    dispatch_ci = changed and bool(environment["PR_NUMBER"])
+    dispatch_ci = bool(environment["PR_NUMBER"])
     assert ('"workflow", "run", "ci.yml"' in calls) is dispatch_ci
     assert git(remote, "show", f"{sha}:studies/demo/data.json") == "{}"
     if dispatch_ci:
@@ -183,24 +190,22 @@ def test_publication_commits_only_final_outputs_and_rechecks_ci(checkout: tuple[
             "--ref",
             environment["GITHUB_REF"].removeprefix("refs/heads/"),
         ]
+    expected = {"docs/benchmarking/benchmark-source.md"}
     if changed:
-        assert set(git(work, "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD").splitlines()) == {
-            "README.md",
-            "studies/demo/new.svg",
-            "studies/demo/plot.png",
-        }
+        expected.update({"README.md", "studies/demo/new.svg", "studies/demo/plot.png"})
+    assert set(git(remote, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).splitlines()) == expected
 
 
 @pytest.mark.parametrize("checkout", ["feature", "main"], indirect=True)
-def test_graph_push_does_not_overwrite_a_concurrent_commit(checkout: tuple[Path, Path, dict[str, str]]) -> None:
+def test_graph_push_preserves_a_concurrent_commit(checkout: tuple[Path, Path, dict[str, str]]) -> None:
     """
-    Reject a push even when GitHub metadata has not yet reflected a concurrent branch update.
+    Publish on a descendant when a concurrent commit leaves measured inputs unchanged.
 
     Args:
         checkout (tuple[Path, Path, dict[str, str]]): Isolated Git and GitHub fixtures.
 
     Returns:
-        None: The newer remote commit survives and no successful result or follow-up CI is emitted.
+        None: The newer remote commit survives and the published graph retains its measured source.
     """
     work, remote, environment = checkout
     git(work, "commit", "--allow-empty", "-m", "Concurrent edit")
@@ -209,11 +214,11 @@ def test_graph_push_does_not_overwrite_a_concurrent_commit(checkout: tuple[Path,
     git(work, "reset", "--hard", environment["GITHUB_SHA"])
     (work / "studies/demo/plot.png").write_bytes(b"new graph")
     result = subprocess.run(["bash", str(SCRIPT), "commit"], cwd=work, env=environment, capture_output=True, text=True)
-    assert result.returncode != 0
-    assert git(remote, "rev-parse", environment["GITHUB_REF"]) == newer
-    assert not (work / "outputs").exists()
-    if (work / "gh-calls.jsonl").exists():
-        assert '"workflow", "run"' not in (work / "gh-calls.jsonl").read_text()
+    assert result.returncode == 0, result.stderr
+    published = git(remote, "rev-parse", environment["GITHUB_REF"])
+    git(remote, "merge-base", "--is-ancestor", newer, published)
+    assert (work / "outputs").read_text() == f"sha={published}\npublication=branch\n"
+    assert environment["GITHUB_SHA"] in git(remote, "show", f"{published}:docs/benchmarking/benchmark-source.md")
 
 
 @pytest.mark.parametrize("checkout", ["main"], indirect=True)

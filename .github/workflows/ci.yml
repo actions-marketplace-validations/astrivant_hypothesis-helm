@@ -11,6 +11,15 @@ on:
         description: Run benchmarks on main or a PR branch and commit updated graphs after verification
         type: boolean
         default: false
+      publish-benchmark-run:
+        description: Recover verified publication from a completed refresh run; leave refresh and scan switches disabled
+        type: string
+        default: ''
+      benchmark-backend:
+        description: Finite planning engine for backend-dependent studies; GPU uses the configured HH_GPU_RUNNER
+        type: choice
+        options: [reference, cpu-vector, gpu]
+        default: reference
       bitnami-scan:
         description: Scan Bitnami charts at BITNAMI_REMOTE_REF (default HEAD) and commit reports to the selected branch
         type: boolean
@@ -41,6 +50,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  backend-stage:
+    name: Compiled backends
+    uses: ./.github/workflows/stage-backends.yml
+
   # Independent stages start together; grouping must not serialize expensive suites.
   test-stage:
     name: Test
@@ -60,7 +73,7 @@ jobs:
   verification:
     name: CI verification
     if: ${{ always() }}
-    needs: [test-stage, build-stage]
+    needs: [test-stage, build-stage, backend-stage]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -72,7 +85,7 @@ jobs:
   measure-stage:
     name: Benchmark / refresh / scan
     needs: verification
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.refresh || inputs.bitnami-scan || inputs.prometheus-scan) }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish-benchmark-run == '' && (inputs.refresh || inputs.bitnami-scan || inputs.prometheus-scan) }}
     uses: ./.github/workflows/stage-measure.yml
     permissions:
       contents: write
@@ -84,9 +97,33 @@ jobs:
     with:
       binary-cache: ${{ inputs.binary-cache }}
       refresh: ${{ inputs.refresh }}
+      benchmark-backend: ${{ inputs.benchmark-backend || 'reference' }}
       bitnami-scan: ${{ inputs.bitnami-scan }}
       prometheus-scan: ${{ inputs.prometheus-scan }}
       pull-request: ${{ inputs.pull-request }}
+
+  benchmark-publication-recovery:
+    name: Recover verified benchmark publication
+    needs: verification
+    if: >-
+      ${{ !cancelled()
+          && github.event_name == 'workflow_dispatch'
+          && inputs.publish-benchmark-run != ''
+          && needs.verification.result == 'success' }}
+    uses: ./.github/workflows/stage-benchmark-recovery.yml
+    permissions:
+      contents: write
+      pull-requests: read
+      statuses: write
+      actions: write
+    secrets:
+      BENCHMARK_PUBLISH_TOKEN: ${{ secrets.BENCHMARK_PUBLISH_TOKEN }}
+    with:
+      source-sha: ${{ github.sha }}
+      run-id: ${{ inputs.publish-benchmark-run }}
+      binary-cache: ${{ inputs.binary-cache }}
+      pull-request: ${{ inputs.pull-request }}
+      conflicting-operation: ${{ inputs.refresh || inputs.bitnami-scan || inputs.prometheus-scan }}
 
   deploy-stage:
     name: Deploy
